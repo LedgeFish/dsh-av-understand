@@ -1,0 +1,272 @@
+{
+  "upstream": "dsh-video-storyboard",
+  "version": "0.9.0",
+  "date": "2026-12-27",
+  "source": "dsh-video-storyboard@0.9.0 (installed profile package; local path removed for release)",
+  "files": [
+    {
+      "file": "src/storyboard/asr-lifecycle.js",
+      "bytes": 11449,
+      "sha256": "a2343acb062b91bae93dd928cf174775c72e6726380f40c7e80548bbe8dc0a3c"
+    },
+    {
+      "file": "src/storyboard/asr.js",
+      "bytes": 24048,
+      "sha256": "d2a4cda5f337b1b63b721e491879e369eeca3fd1b54d22e7ec534fca4660f915"
+    },
+    {
+      "file": "src/storyboard/audio.js",
+      "bytes": 8007,
+      "sha256": "0b8b4e829b2b09b19e89a0cd0256c6bcfc15215b18f8f1d05f5f7d71e9218732"
+    },
+    {
+      "file": "src/storyboard/binaries.js",
+      "bytes": 5125,
+      "sha256": "8baedf4f273428df5c6b064f9e08fb210d97e877357e2d1fba13ef9a4beb4c14"
+    },
+    {
+      "file": "src/storyboard/board.js",
+      "bytes": 16203,
+      "sha256": "f5f7eab490cdc167977840a9c0ff8f819b8447fe53d4109d4fdc9486225484a4"
+    },
+    {
+      "file": "src/storyboard/browser-time.js",
+      "bytes": 22359,
+      "sha256": "6886736e6adbe48fb642cf5060473208f96270dfd54a9fb058b8ebbd3dfde70d"
+    },
+    {
+      "file": "src/storyboard/cache.js",
+      "bytes": 8552,
+      "sha256": "326e6c1b143bb4e5c9816ecf555c4289a80e24b8d615acf8077b2fd242ad0ca9"
+    },
+    {
+      "file": "src/storyboard/cells.js",
+      "bytes": 3396,
+      "sha256": "61725df14d1e54b7431a2116a157fc76ab678b5a479c5e0df548ba483a89e09f"
+    },
+    {
+      "file": "src/storyboard/cfc.js",
+      "bytes": 11277,
+      "sha256": "bea5fc9990d136f2445135a65c1a55b238386c1094b293015604b21ed5f127bc"
+    },
+    {
+      "file": "src/storyboard/cuts.js",
+      "bytes": 7483,
+      "sha256": "b4b0fa4b98506ae44433abbb396f962941cf1dbbbf0ff3b01eb724c6872a1967"
+    },
+    {
+      "file": "src/storyboard/direct-url.js",
+      "bytes": 6033,
+      "sha256": "f088bf2930ed056819e176a520dfc850d186947b83ea1fcba673e32ab13d3385"
+    },
+    {
+      "file": "src/storyboard/features.js",
+      "bytes": 17634,
+      "sha256": "0ae83363e507d21b82c2e45aa0b58c5c2494b79203326163af5293c0bc383d7c"
+    },
+    {
+      "file": "src/storyboard/fetch.js",
+      "bytes": 31861,
+      "sha256": "1c47ad682a9f9fb0bfbbb88b0a1d37c8e5b43aa17d096b8390f1497d4a5c87ae"
+    },
+    {
+      "file": "src/storyboard/flash.js",
+      "bytes": 7292,
+      "sha256": "5fd523cc1473f340eeeea23b5dca40d73ab4621d7cab350be72de12809c65fd8"
+    },
+    {
+      "file": "src/storyboard/format.js",
+      "bytes": 73137,
+      "sha256": "680eee04f723577089401b0201228f590c5a3d54b3595c45832c91e14086d865"
+    },
+    {
+      "file": "src/storyboard/frames.js",
+      "bytes": 13731,
+      "sha256": "3fb5601a4eb34b453774ed3db51e52f45b8d962727f7675f7bbb60d50f312d96"
+    },
+    {
+      "file": "src/storyboard/help.js",
+      "bytes": 9512,
+      "sha256": "d0abfd6c80ec8e30b7869c8ad1cbf7f006ae3e71138b90fafaa19ce858fe3cdd"
+    },
+    {
+      "file": "src/storyboard/http-input.js",
+      "bytes": 1028,
+      "sha256": "bc54608792cf3f1d3924534fce29986fe7429a9abb6b5ef9cdf0b74e075e9b50"
+    },
+    {
+      "file": "src/storyboard/hwaccel.js",
+      "bytes": 3961,
+      "sha256": "6303432d6c897d8e6cacf581a87e968baed597350ba5132832b4ca635cf25074"
+    },
+    {
+      "file": "src/storyboard/index.js",
+      "bytes": 2271,
+      "sha256": "f45c56752e0e9511cfe203c50f12b4b3d11db16459de330c1e49521d186bce62"
+    },
+    {
+      "file": "src/storyboard/injection.js",
+      "bytes": 2964,
+      "sha256": "43c8134ca642a013401bc7b91a53655b17dc41e4e25139362170980c59018ed8"
+    },
+    {
+      "file": "src/storyboard/locate.js",
+      "bytes": 4158,
+      "sha256": "5e0360131f090a3048504f845c418d4b1568772206717ed9969f979809dd9781"
+    },
+    {
+      "file": "src/storyboard/media-store.js",
+      "bytes": 5350,
+      "sha256": "93a708418dbc8a1ce583ba24b2afe391598024277cf990dcff9996da866019a2"
+    },
+    {
+      "file": "src/storyboard/memory.js",
+      "bytes": 3736,
+      "sha256": "ed83c5287d00f9dbe27e35fb9144bd49bc364b63fa0a511f7ca71c7f2a84be33"
+    },
+    {
+      "file": "src/storyboard/ocr-subs.js",
+      "bytes": 6588,
+      "sha256": "c12ae905b07256a1527d5a7964659c8cc5a4c44cf090979381d615be997ebd93"
+    },
+    {
+      "file": "src/storyboard/ocr.js",
+      "bytes": 16455,
+      "sha256": "7a15cd13436297faaf8d749a3b02a7fc5b6fb601f3d1f6ebe5a447704db80c71"
+    },
+    {
+      "file": "src/storyboard/pack.js",
+      "bytes": 18859,
+      "sha256": "5a91a04f017bc2644d9d04a887884119bb2960a396d001cfebc635c580449c32"
+    },
+    {
+      "file": "src/storyboard/pipeline.js",
+      "bytes": 84138,
+      "sha256": "cf9f02a61c59eee859bd28f01d01c99bc54a2f6af598e4bd6718c6aab1434351"
+    },
+    {
+      "file": "src/storyboard/probe.js",
+      "bytes": 9767,
+      "sha256": "83d656613b2da64159ac31f0853083301486b763fcd3935c188aab604a691b82"
+    },
+    {
+      "file": "src/storyboard/provenance.js",
+      "bytes": 1591,
+      "sha256": "b5e2dc4000470c161a6be64c8c7c37d502289d13c4b88072a9a1288956131ffd"
+    },
+    {
+      "file": "src/storyboard/python.js",
+      "bytes": 9649,
+      "sha256": "2017c78f6e41029ca72ab97c2f6b85c07c1ca51db7271e66066fcb4acdab0055"
+    },
+    {
+      "file": "src/storyboard/scan.js",
+      "bytes": 65182,
+      "sha256": "5e8c1b5dfb8b7b73d0a7b85431edc070a86f5da48dbcb5f28842800535291f79"
+    },
+    {
+      "file": "src/storyboard/shadow.js",
+      "bytes": 39722,
+      "sha256": "bd6f2fc1c94013fbab2f9f8f92b3af74fada4bfb65bf0dcbbc575c0ba4838fde"
+    },
+    {
+      "file": "src/storyboard/sheet.js",
+      "bytes": 26692,
+      "sha256": "4a49ded83200b17967bd0cffd3364cc4250e2a9e8bcb737bbe1a20eaf6b6719d"
+    },
+    {
+      "file": "src/storyboard/storage.js",
+      "bytes": 3371,
+      "sha256": "d5fbf8512411a2c20124594451cb5aee9f8c78cf01c8b0f65c3d9787517db4b1"
+    },
+    {
+      "file": "src/storyboard/subtitles.js",
+      "bytes": 9145,
+      "sha256": "bb1387e742913c8179d7d1f7aa8044ecd650b9d66af5b19b8de71b5d003dd062"
+    },
+    {
+      "file": "src/storyboard/tiers.js",
+      "bytes": 45987,
+      "sha256": "d97d575f073bb1b70dca66e68c264ae28ffcb7e7194cbf7e6edc60896556186b"
+    },
+    {
+      "file": "src/storyboard/transcript-cache.js",
+      "bytes": 4307,
+      "sha256": "7b6d1bd459fa42d0364dab444f0c6b51b5790e9e05c1d11b82d9ce0c475cd945"
+    },
+    {
+      "file": "src/storyboard/transcript-file.js",
+      "bytes": 5866,
+      "sha256": "6a7f16ba75d3de8527aebf8715e315b78079bac16458c2507383e46aa3bf0f13"
+    },
+    {
+      "file": "src/storyboard/transcript-pass.js",
+      "bytes": 28771,
+      "sha256": "018b1ae74e02e2361104be942564639b557e295475e421dbe0156efbae166cf0"
+    },
+    {
+      "file": "src/storyboard/trnn.js",
+      "bytes": 8769,
+      "sha256": "f121fc85be769898c833c017840b61375b0070f06dbc1eb1f3e22e822b49aac9"
+    },
+    {
+      "file": "src/storyboard/url.js",
+      "bytes": 9065,
+      "sha256": "90048a416c98bc8f3b7332a69487c3530b790b633d2d29ef12877b804ef3da7d"
+    },
+    {
+      "file": "src/storyboard/user-config.js",
+      "bytes": 1705,
+      "sha256": "0ca8169c9e659e1b88949f72c93fdefb3e0dbc0b447ad16bc74e936baa6b7892"
+    },
+    {
+      "file": "src/storyboard/ytdlp.js",
+      "bytes": 13675,
+      "sha256": "72d13cb19daaa0f1231c866eb88a6fa3e12c973e3f337ca770bf702fcd69e005"
+    }
+  ],
+  "auxiliary": [
+    "src/ocr_bridge.py",
+    "src/storyboard/LICENSE",
+    "src/storyboard/NOTICE",
+    "src/storyboard/CREDITS.md"
+  ],
+  "updated": "2026-12-27",
+  "removedWeights": [
+    {
+      "file": "src/storyboard/lnn-model.json",
+      "bytes": 210134,
+      "sha256": "0a87e1d60c5a35217d86d27e835a743463600afd0a4508d19d61bddc9eac5928",
+      "url": "https://raw.githubusercontent.com/SAOS-3624/dsh-video-storyboard/3d9e74df8d9d567b4dcfd2833238d6f8402ea05d/src/storyboard/lnn-model.json",
+      "downloadTo": "<audioDataRoot>/models/visual/lnn-model.json",
+      "note": "S4.4: removed from the plugin/npm package; downloaded on demand via model management (pinned upstream commit, size + sha256 verified)."
+    },
+    {
+      "file": "src/storyboard/trnn-model.json",
+      "bytes": 447731,
+      "sha256": "4fbdd908dc109eaf9d881088f038c610e4a7894e34eec8c37b37d93ed084866b",
+      "url": "https://raw.githubusercontent.com/SAOS-3624/dsh-video-storyboard/3d9e74df8d9d567b4dcfd2833238d6f8402ea05d/src/storyboard/trnn-model.json",
+      "downloadTo": "<audioDataRoot>/models/visual/trnn-model.json",
+      "note": "S4.4: removed from the plugin/npm package; downloaded on demand via model management (pinned upstream commit, size + sha256 verified)."
+    }
+  ],
+  "notes": "S4.4 (0.12.0): lnn-model.json and trnn-model.json are no longer vendored; see removedWeights. pipeline.js and shadow.js were locally modified for the downloaded visual-model cache/fallback; files[] records the current release bytes/sha256 and modifiedFiles records the upstream baseline hashes.",
+  "modifiedFiles": [
+    {
+      "file": "src/storyboard/pipeline.js",
+      "bytes": 84138,
+      "sha256": "cf9f02a61c59eee859bd28f01d01c99bc54a2f6af598e4bd6718c6aab1434351",
+      "upstreamBytes": 83511,
+      "upstreamSha256": "ff884485ffb2a9788a9a55ea841813b19633e85adf6bacb1e55efad30d3d74f1",
+      "reason": "S4.4 (0.12.0): resolve the requested visual detector against the downloaded visual-model cache before the cut scan; weights are no longer bundled."
+    },
+    {
+      "file": "src/storyboard/shadow.js",
+      "bytes": 39722,
+      "sha256": "bd6f2fc1c94013fbab2f9f8f92b3af74fada4bfb65bf0dcbbc575c0ba4838fde",
+      "upstreamBytes": 37090,
+      "upstreamSha256": "9d6830bd4eafa4c17400bd2665bdb9c858c4cf17eafb8949b9a537b87093a54a",
+      "reason": "S4.4 (0.12.0): visual weights are no longer bundled; model paths point to the downloaded cache under <audioDataRoot>/models/visual, and missing-weight errors point to avu model management."
+    }
+  ]
+}

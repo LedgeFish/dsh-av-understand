@@ -1,0 +1,5 @@
+# dsh-av-understand bundle patch. All runtime defaults live in src/config.js;
+# user-specific values belong in the DSH profile config, never in this bundle.
+- insert:
+    - id: av-understand
+      name: dsh-av-understand

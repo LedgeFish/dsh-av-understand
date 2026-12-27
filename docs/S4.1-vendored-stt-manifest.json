@@ -1,0 +1,112 @@
+{
+  "upstream": "dsh-voice-to-text",
+  "upstreamVersion": "0.2.2",
+  "license": "MIT",
+  "vendoredAt": "2026-12-27",
+  "scope": "local ASR transcription only (Paraformer/SenseVoice + VAD + model store/worker engine); no cloud providers, no diarization host pipeline, no UI, no tools.",
+  "files": [
+    {
+      "file": "src/stt/host/engine.js",
+      "bytes": 15757,
+      "sha256": "aea710e26eaed299190a36bd0aa684244baf6d95a82aa3650e22b73eaddb671d"
+    },
+    {
+      "file": "src/stt/host/errors.js",
+      "bytes": 2330,
+      "sha256": "fb3e92161fcff44d19254aabfb2a05d8ea7684b024030fb714f840c25d3f022b"
+    },
+    {
+      "file": "src/stt/host/ffmpeg.js",
+      "bytes": 8217,
+      "sha256": "8db692c9471f51452113440a65c3be66c9a503dbddbb86ca569eec9f3acdc93f"
+    },
+    {
+      "file": "src/stt/host/model-store.js",
+      "bytes": 14190,
+      "sha256": "6c6d1358bd75cc081dc45a75cf9034aa5829059448f214f6a7d848f7006fa7c3"
+    },
+    {
+      "file": "src/stt/host/process.js",
+      "bytes": 6236,
+      "sha256": "4ba1b42614eeabdff6cab3ab6b3b1a92c6b62af07dfe850f44ee3e11d6225da8"
+    },
+    {
+      "file": "src/stt/shared/align.js",
+      "bytes": 36142,
+      "sha256": "59d99d82c4a8e3f78a639117e7b10d34fcc2f33f02bf2692730c01da10e28f18"
+    },
+    {
+      "file": "src/stt/shared/constants.js",
+      "bytes": 7098,
+      "sha256": "de64fbeee178fd8229b8e002f3228a628cba82a59e7e4c76b73a13ac37916a92"
+    },
+    {
+      "file": "src/stt/shared/errors.js",
+      "bytes": 915,
+      "sha256": "f89b0425df3197ee611f415e84c5683ca8b73d9983e719ae61ba474d238ed0db"
+    },
+    {
+      "file": "src/stt/shared/format.js",
+      "bytes": 3635,
+      "sha256": "093605001de1f60a20cb56b744c4fc14c0556c8c719282cacb61726ec087c387"
+    },
+    {
+      "file": "src/stt/shared/http.js",
+      "bytes": 2112,
+      "sha256": "f126839cb321f4d16b200ac8c0129f780e9b49a1e7b30e8ec9b5cc532a919550"
+    },
+    {
+      "file": "src/stt/shared/models.js",
+      "bytes": 18207,
+      "sha256": "a4bb51d7a4c7b511b07e2b09185c1b8f9d30f451e22dc4ddaffda38d4dfe02ab"
+    },
+    {
+      "file": "src/stt/shared/wav.js",
+      "bytes": 5440,
+      "sha256": "81799eb7a2f96d09df5dcd56d92b74ca5c83c8f753a9cb9add7a239711527696"
+    },
+    {
+      "file": "src/stt/worker/cache.js",
+      "bytes": 4127,
+      "sha256": "852ec1f1259aeebb4013811fbd83b2ea4c3a022fbebb1405cc6aef85cf83f6ea"
+    },
+    {
+      "file": "src/stt/worker/main.js",
+      "bytes": 25471,
+      "sha256": "dfd0858733d68b9d6267767aa2b2f761b789e345b15e844bbbc6af2a7cf2b1be"
+    }
+  ],
+  "totalBytes": 149877,
+  "notes": [
+    "14 files are vendored from 0.2.2; 11 remain byte-for-byte upstream. engine.js, process.js and ffmpeg.js were locally modified for 0.15.1 H-1 timeouts/cancellation/worker recycling; files[] records current release bytes/SHA-256 and modifiedFiles records upstream baselines.",
+    "Worker main.js still contains diarization/embedding/punctuation handlers used by upstream; avu S4.1 only calls /vad and /asr for paraformer/sensevoice.",
+    "Model catalog (shared/models.js) is kept as upstream; avu UI lists only the audio models it supports."
+  ],
+  "modifiedFiles": [
+    {
+      "file": "src/stt/host/engine.js",
+      "bytes": 15757,
+      "sha256": "aea710e26eaed299190a36bd0aa684244baf6d95a82aa3650e22b73eaddb671d",
+      "upstreamBytes": 13875,
+      "upstreamSha256": "43d7ef70a5d37706de4461ad440524dbd557e6b72d876197875e774abf31d590",
+      "reason": "0.15.1 H-1: enforce per-request timeout/cancellation, reject pending requests, and recycle the worker for /vad and /asr (not only /diarize)."
+    },
+    {
+      "file": "src/stt/host/process.js",
+      "bytes": 6236,
+      "sha256": "4ba1b42614eeabdff6cab3ab6b3b1a92c6b62af07dfe850f44ee3e11d6225da8",
+      "upstreamBytes": 4432,
+      "upstreamSha256": "00ac757beb9d6d62f19af81bb2890eefa85a79ddcfe1486cfa0dfda99545534f",
+      "reason": "0.15.1 H-1: add waitForProcess (kill+reject on abort/timeout) and timeout support for runProcess."
+    },
+    {
+      "file": "src/stt/host/ffmpeg.js",
+      "bytes": 8217,
+      "sha256": "8db692c9471f51452113440a65c3be66c9a503dbddbb86ca569eec9f3acdc93f",
+      "upstreamBytes": 7517,
+      "upstreamSha256": "1502d606219891dc93e82cffec438ea9483a5c620ca73d7162bdb88a22e5c4cb",
+      "reason": "0.15.1 H-1: add probeMedia/decodeToWav timeout+signal handling, default stage bounds, and partial-output cleanup."
+    }
+  ],
+  "modifiedAt": "2026-12-27"
+}

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "音画理解（avu）",
+    "description": "本地视频或抖音/B站链接的粗看与按需精看：av_analyze 提交并返回按“封面→首帧→拼图”排序的画面和秒级时间轴；av_inspect 由模型点名时间段抽更大更密的画面并追加到 deepViews。插件不调用视觉模型，描述与回答由调用模型看图完成。左侧栏「音画理解（avu）」是唯一入口，分五区：音频解析（默认主页，本地音轨转写，不经模型）/ 视频 / 音频 / 模型管理 / 高级设置；模型默认参数与本地模型管理都在这里，插件页不再提供配置卡片。产物默认在插件目录 results/ 的 <名称>_<时间戳>/ 下：video/ 放 sheet-N 与 inspect-N 拼图，audio/ 放转写文本，根目录放 run.log、job.json、timeline.json。支持本地音频转写（Paraformer / SenseVoice small·int8 + Silero VAD）：纯音频文件可直接转写，视频可传 audio:true 追加文本与句级时间戳；不做说话人分离/情绪识别。 视觉切点模型 LNN/TRNN 不再随包分发，在模型管理按需下载（固定 URL + sha256 校验，默认 models/visual/）；LNN 未下载时粗看回退 HSV 并提示，下载后恢复 lnn。 0.13.0 起工具对模型只返回图片块、句级音频台词、必要警告与产物 timeline.json 路径提示（完整时间轴/精看映射在 timeline.json，不直接返回）；修改产物输出目录并保存时会自动迁移旧 avu 任务目录。",
+    "detail": "docs/DETAIL.md"
+  }
+}

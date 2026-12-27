@@ -1,0 +1,56 @@
+{
+  "name": "dsh-av-understand",
+  "version": "0.15.1",
+  "private": true,
+  "description": "AV Understand (avu): local video, audio or Douyin/Bilibili links -> coarse visual timeline + model-requested close inspection, and local ASR transcription with sentence timestamps (Paraformer / SenseVoice). Sidebar page has five sections (Audio Parse home, Video, Audio, Models, Advanced); artifacts default to plugin results/<name>_<timestamp>/{video,audio}; LNN/TRNN visual weights are downloaded on demand into models/visual with sha256 verification. No in-plugin model calls.",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "src",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "CREDITS.md",
+    "CHANGELOG.md",
+    "待测试项.md"
+  ],
+  "engines": {
+    "dsh": "^0.4.0-rc.1"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots"
+      ]
+    }
+  },
+  "scripts": {
+    "check": "node --check index.js && node --check client.js && node --check src/config.js && node --check src/present.js && node --check src/analyze.js && node --check src/jobs.js && node --check src/runtime.js && node --check src/inspect.js && node --check src/inspectPlan.js && node --check src/activity.js && node --check src/inspectRender.js && node --check src/coarsePlan.js && node --check src/coarseRender.js && node --check src/links.js && node --check src/browser.js && node --check src/resolve.js && node --check src/sheets.js && node --check src/sampling.js && node --check src/fixed.js && node --check src/comments.js && node --check src/audio.js && node --check src/settingsRoutes.js && node --check src/visualModels.js && node --check src/artifactMigration.js && node --check src/cloudAsr.js && node --check src/artifactCleanup.js",
+    "test": "node --test test/jobs.test.mjs test/links.test.mjs test/inspect.test.mjs test/inspectPlan.test.mjs test/inspectRender.test.mjs test/activity.test.mjs test/coarsePlan.test.mjs test/coarseRender.test.mjs test/sampling.test.mjs test/present.test.mjs test/config.test.mjs test/comments.test.mjs test/inlineVision.test.mjs test/audio.test.mjs test/settings.test.mjs test/layout.test.mjs test/visualModels.test.mjs test/visualScene.test.mjs test/migration.test.mjs test/cloudAsr.test.mjs test/cloudRoutes.test.mjs test/artifactCleanup.test.mjs test/engine.test.mjs test/runtimeSafety.test.mjs"
+  },
+  "devDependencies": {
+    "@deepseek-ai/schemastery": "^3.20.1"
+  },
+  "dependencies": {
+    "sherpa-onnx-node": "1.13.8"
+  },
+  "license": "MIT"
+}
