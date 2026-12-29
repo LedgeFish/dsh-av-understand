@@ -6,6 +6,7 @@ import { existsSync } from 'node:fs';
 import { basename, extname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { detectPlatform, extractLastUrl, parseShareText } from './links.js';
+import { LONG_VIDEO_MIN_SEC, LONG_VIDEO_STOP_MS, LONG_VIDEO_WARNING } from './waitBudget.js';
 
 const pad = (n) => String(n).padStart(2, '0');
 // S4.1: audio-only local files go straight to transcription. Extension is only a hint; the
@@ -31,7 +32,7 @@ function summarize(job) {
 }
 
 export class JobManager {
-  constructor({ outputRoot, logger, onJob, maxFinishedJobs } = {}) {
+  constructor({ outputRoot, logger, onJob, maxFinishedJobs, longVideoStopMs, history = null } = {}) {
     if (!outputRoot) throw new Error('avu: outputRoot is required');
     this.outputRoot = resolve(outputRoot);
     this.logger = logger || (() => {});
@@ -41,8 +42,13 @@ export class JobManager {
     this.running = false;
     /** @type {Map<string, AbortController>} per-job cancellation signal, cleaned when the job ends */
     this.controllers = new Map();
+    /** @type {Map<string, ReturnType<typeof setTimeout>>} per-job execution deadline timers */
+    this.deadlines = new Map();
+    this.longVideoStopMs = Number.isFinite(longVideoStopMs) && longVideoStopMs > 0 ? Math.floor(longVideoStopMs) : LONG_VIDEO_STOP_MS;
     // Low-risk memory bound: keep plenty of terminal jobs for av_status/av_inspect, but never grow forever.
     this.maxFinishedJobs = Number.isFinite(maxFinishedJobs) && maxFinishedJobs >= 0 ? Math.floor(maxFinishedJobs) : 500;
+    /** P4: optional independent task-history store; JobManager is its only producer. */
+    this.history = history;
   }
 
   async init() { await mkdir(this.outputRoot, { recursive: true }); }
@@ -124,6 +130,51 @@ export class JobManager {
     return job;
   }
 
+  /** Arm the hard execution deadline for long videos. It starts when the job actually starts running. */
+  armLongVideoDeadline(job, ms = this.longVideoStopMs) {
+    this.clearLongVideoDeadline(job);
+    const limit = Number(ms);
+    if (!(limit > 0)) return;
+    const timer = setTimeout(() => {
+      this.deadlines.delete(job.id);
+      const controller = this.controllers.get(job.id);
+      if (!controller || controller.signal.aborted) return;
+      const duration = Number(job.video?.duration ?? job.mediaDuration);
+      const durationKnown = Number.isFinite(duration) && duration > 0;
+      const knownLong = durationKnown && duration > LONG_VIDEO_MIN_SEC;
+      const seconds = Math.round(limit / 1000);
+      // 0.17.0: only claim ">20min" when the duration has actually been measured. Before probe (or for
+      // a measured short video whose provisional timer fired) the wording must stay neutral.
+      const warning = knownLong
+        ? LONG_VIDEO_WARNING
+        : (durationKnown
+          ? '任务在停止时限到达时已停止（视频时长未超过20min，停止来自长视频保护计时器）。'
+          : '任务在停止时限到达时已停止；视频是否超过20min尚未确认。');
+      const message = knownLong
+        ? `视频时长大于20min（${duration.toFixed(1)}s），解析在 ${seconds} 秒停止时限到达，已停止；${LONG_VIDEO_WARNING}`
+        : `解析在 ${seconds} 秒停止时限到达，已停止；${warning}`;
+      const err = Object.assign(new Error(message), {
+        code: 'video_long_video_timeout', retryable: false,
+        hint: knownLong
+          ? '长视频在停止时限到达时停止；已生成的粗看画面会保留，尚未生成的阶段不再继续。如需完整结果可缩短素材后重试，或先关闭 audio 以节省时间。'
+          : '任务在停止时限到达时停止；已生成的粗看画面会保留，尚未生成的阶段不再继续。',
+      });
+      job.longVideoStop = { at: new Date().toISOString(), limitMs: limit, stage: job.stage, knownLong, warning, message };
+      controller.abort(err);
+      void this.log(job, `long-video stop deadline reached (${seconds}s) at stage=${job.stage}; aborting job`);
+    }, limit);
+    if (typeof timer.unref === 'function') timer.unref();
+    this.deadlines.set(job.id, timer);
+  }
+
+  clearLongVideoDeadline(job) {
+    const id = typeof job === 'string' ? job : job?.id;
+    const timer = this.deadlines.get(id);
+    if (timer == null) return;
+    try { clearTimeout(timer); } catch { /* ignore */ }
+    this.deadlines.delete(id);
+  }
+
   async drain() {
     if (this.running) return;
     this.running = true;
@@ -131,6 +182,9 @@ export class JobManager {
       while (this.queue.length > 0) {
         const job = this.queue.shift();
         const controller = this.controllers.get(job.id);
+        // Provisional hard stop for long videos. runCoarse clears this once probe proves duration <=20min
+        // (or runAudioOnly clears it for audio-only jobs). It covers slow URL resolution/download too.
+        this.armLongVideoDeadline(job);
         try {
           await this.onJob(job, { signal: controller?.signal });
         } catch (e) {
@@ -145,6 +199,7 @@ export class JobManager {
           await this.log(job, `FAILED at ${stage}${job.failureCode ? ` [${job.failureCode}]` : ''}: ${job.reason}`);
           await this.persist(job).catch(() => {});
         } finally {
+          this.clearLongVideoDeadline(job);
           this.controllers.delete(job.id);
         }
       }
@@ -181,6 +236,10 @@ export class JobManager {
 
   async persist(job) {
     await writeFile(join(job.dir, 'job.json'), JSON.stringify(summarize(job), null, 2), 'utf8');
+    // P4: record after the job commit point. The history store has its own serialized writer and never
+    // throws into the job path; a failed history write leaves dirty state for the next update.
+    try { const p = this.history?.record?.(job, { timeline: job.timeline || null }); if (p && typeof p.catch === 'function') p.catch(() => {}); }
+    catch (e) { try { this.logger(`[avu history] record failed: ${String(e?.message ?? e)}`); } catch { /* ignore */ } }
   }
 
   async writeTimeline(job, timeline) {

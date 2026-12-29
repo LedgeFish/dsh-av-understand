@@ -141,8 +141,8 @@
     },
     {
       "file": "src/storyboard/pipeline.js",
-      "bytes": 84138,
-      "sha256": "cf9f02a61c59eee859bd28f01d01c99bc54a2f6af598e4bd6718c6aab1434351"
+      "bytes": 84335,
+      "sha256": "713280406bb60e8d5327563fe7a93a3fd578f72cd6021c3c3322a7dbd01455f5"
     },
     {
       "file": "src/storyboard/probe.js",
@@ -166,8 +166,8 @@
     },
     {
       "file": "src/storyboard/shadow.js",
-      "bytes": 39722,
-      "sha256": "bd6f2fc1c94013fbab2f9f8f92b3af74fada4bfb65bf0dcbbc575c0ba4838fde"
+      "bytes": 43592,
+      "sha256": "3bb1123b6e33c1e524c9351d07c01ce7e1cc5cce51c57e0489eb6840beef0263"
     },
     {
       "file": "src/storyboard/sheet.js",
@@ -231,7 +231,7 @@
     "src/storyboard/NOTICE",
     "src/storyboard/CREDITS.md"
   ],
-  "updated": "2026-12-27",
+  "updated": "2026-12-29",
   "removedWeights": [
     {
       "file": "src/storyboard/lnn-model.json",
@@ -250,23 +250,23 @@
       "note": "S4.4: removed from the plugin/npm package; downloaded on demand via model management (pinned upstream commit, size + sha256 verified)."
     }
   ],
-  "notes": "S4.4 (0.12.0): lnn-model.json and trnn-model.json are no longer vendored; see removedWeights. pipeline.js and shadow.js were locally modified for the downloaded visual-model cache/fallback; files[] records the current release bytes/sha256 and modifiedFiles records the upstream baseline hashes.",
+  "notes": "S4.4 (0.12.0): lnn-model.json and trnn-model.json are no longer vendored; see removedWeights. pipeline.js and shadow.js were locally modified for the downloaded visual-model cache/fallback; files[] records the current release bytes/sha256 and modifiedFiles records the upstream baseline hashes. 0.16.1: pipeline.js additionally forwards an optional signal to the cut scan and visual pass for the >20min stop deadline; shadow.js is unchanged by 0.16.1. 0.17.0: pipeline.js/shadow.js add LNN policy opt-ins and diagnostic fields; the default 0.4 gate and default behavior are unchanged.",
   "modifiedFiles": [
     {
       "file": "src/storyboard/pipeline.js",
-      "bytes": 84138,
-      "sha256": "cf9f02a61c59eee859bd28f01d01c99bc54a2f6af598e4bd6718c6aab1434351",
+      "bytes": 84335,
+      "sha256": "713280406bb60e8d5327563fe7a93a3fd578f72cd6021c3c3322a7dbd01455f5",
       "upstreamBytes": 83511,
       "upstreamSha256": "ff884485ffb2a9788a9a55ea841813b19633e85adf6bacb1e55efad30d3d74f1",
-      "reason": "S4.4 (0.12.0): resolve the requested visual detector against the downloaded visual-model cache before the cut scan; weights are no longer bundled."
+      "reason": "S4.4 (0.12.0): resolve the requested visual detector against the downloaded visual-model cache before the cut scan; weights are no longer bundled. 0.16.1: forward the avu long-video stop deadline AbortSignal to scanShots/shadowPass (cooperative cancellation); no upstream behavior change when no signal is passed. 0.17.0: accept explicit lnnPolicy (default ratio unchanged), skip model work when off, forward scan cache flag, and copy cluster/recall diagnostics into sceneDetector metadata."
     },
     {
       "file": "src/storyboard/shadow.js",
-      "bytes": 39722,
-      "sha256": "bd6f2fc1c94013fbab2f9f8f92b3af74fada4bfb65bf0dcbbc575c0ba4838fde",
+      "bytes": 43592,
+      "sha256": "3bb1123b6e33c1e524c9351d07c01ce7e1cc5cce51c57e0489eb6840beef0263",
       "upstreamBytes": 37090,
       "upstreamSha256": "9d6830bd4eafa4c17400bd2665bdb9c858c4cf17eafb8949b9a537b87093a54a",
-      "reason": "S4.4 (0.12.0): visual weights are no longer bundled; model paths point to the downloaded cache under <audioDataRoot>/models/visual, and missing-weight errors point to avu model management."
+      "reason": "S4.4 (0.12.0): visual weights are no longer bundled; model paths point to the downloaded cache under <audioDataRoot>/models/visual, and missing-weight errors point to avu model management. 0.17.0: add LNN takeover policy helpers (ratio/off/force; ratio default unchanged), 0.5s cut-cluster and non-burst recall diagnostics plus scan-cache flag in shadow-cuts logs; no default behavior change."
     }
   ]
 }

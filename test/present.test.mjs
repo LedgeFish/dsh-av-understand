@@ -4,7 +4,7 @@ import { buildCoarseImageManifest, coarseImagesOf, coarseText, inspectText } fro
 
 const layout = { cellW: 640, cellH: 360, cellUniform: true, cells: [{ cell: 1, width: 640, height: 360 }] };
 
-test('coarse image manifest is strictly ordered cover -> first -> sheets with 1-based imageIndex', () => {
+test('0.17.0: new coarse image manifest returns sheets only (embedded cover never a separate image); legacy v2 keeps cover+first+sheets', () => {
   const fixed = [
     { role: 'cover', label: '平台封面（非视频帧）', image: 'fixed/cover.png', isVideoFrame: false, frameAt: 0, width: 1280, height: 720 },
     { role: 'first', label: '视频首帧（0s）', image: 'fixed/first.png', isVideoFrame: true, frameAt: 0, width: 1280, height: 720 },
@@ -15,17 +15,18 @@ test('coarse image manifest is strictly ordered cover -> first -> sheets with 1-
   ];
   const images = buildCoarseImageManifest(fixed, sheets);
   assert.deepEqual(images.map((i) => [i.imageIndex, i.role, i.file]), [
-    [1, 'cover', 'fixed/cover.png'],
-    [2, 'first', 'fixed/first.png'],
-    [3, 'sheet', 'sheets/sheet-1.png'],
-    [4, 'sheet', 'sheets/sheet-2.png'],
+    [1, 'sheet', 'sheets/sheet-1.png'],
+    [2, 'sheet', 'sheets/sheet-2.png'],
   ]);
-  assert.equal(images[0].isVideoFrame, false);
-  assert.equal(images[1].isVideoFrame, true);
-  assert.equal(images[2].sheet, 1);
-  assert.equal(images[2].imageIndex, 3);
-  const local = buildCoarseImageManifest([fixed[1]], [sheets[0]]);
-  assert.deepEqual(local.map((i) => [i.imageIndex, i.role]), [[1, 'first'], [2, 'sheet']]);
+  assert.equal(images.some((i) => i.role === 'cover' || i.role === 'first'), false);
+  assert.equal(images[0].sheet, 1);
+  assert.equal(images[0].imageIndex, 1);
+
+  const legacy = { coarse: { images: [
+    { imageIndex: 1, role: 'cover', file: 'video/cover.png', isVideoFrame: false, frameAt: 0, width: 1280, height: 720 },
+    { imageIndex: 2, role: 'sheet', file: 'video/sheet-1.png', sheet: 1, width: 1280, height: 720 },
+  ] }, fixedFrames: [{ role: 'cover', image: 'video/cover.png' }] };
+  assert.deepEqual(coarseImagesOf(legacy).map((i) => [i.imageIndex, i.role, i.file]), [[1, 'cover', 'video/cover.png'], [2, 'sheet', 'video/sheet-1.png']]);
 });
 
 test('coarseImagesOf falls back to old timeline sheets in cover -> first -> sheet order', () => {
@@ -89,19 +90,57 @@ test('0.13.0 coarseText surfaces necessary warnings only: LNN fallback / platfor
   assert.match(coverText, /返回 2 张图片（1 张粗看拼图 \+ 1 张平台封面（非视频帧）/);
 });
 
-test('0.13.0 coarseText appends audio lines when requested and warns on transcript failure', () => {
+test('0.17.0: embedded cover text mentions sheet-1 cell 1 (frameNo 0) and no separate cover image count', () => {
+  const tl = timelineWithImages([{ ...sheetImage, cells: [{ cell: 1, frameNo: 0, source: 'cover' }] }]);
+  tl.coarse.cover = { embedded: true, sheet: 1, cell: 1, frameNo: 0, file: 'source/cover.jpg' };
+  const text = coarseText({ id: 'job-emb', status: 'coarse_ready', stage: 'done', dir: 'C:/out/job-emb', timeline: tl });
+  assert.match(text, /视频拼图：返回 1 张图片（1 张粗看拼图，按图片顺序）/);
+  assert.match(text, /平台封面（非视频帧）已拼在 sheet-1 第 1 格（编号 0），不单独返回/);
+  assert.doesNotMatch(text, /\+ 1 张平台封面/);
+});
+
+test('0.17.0: long-video audio skip warning is tailored and never doubles punctuation or suggests generic audio:false', () => {
+  const tl = timelineWithImages([sheetImage]);
+  tl.transcript = { status: 'failed', engine: 'sensevoice', code: 'video_long_video_timeout', error: '长视频在停止时限到达后跳过音频转写；视频时长大于20min，解析可能不完全。' };
+  const text = coarseText({ id: 'job-skip', status: 'coarse_ready', stage: 'done', dir: 'C:/out/job-skip', timeline: tl });
+  assert.match(text, /警告（音频转写）：长视频在停止时限到达后未转写/);
+  assert.doesNotMatch(text, /。。|检查引擎|显式传 audio:false/);
+  const normal = timelineWithImages([sheetImage]);
+  normal.transcript = { status: 'failed', engine: 'sensevoice', error: '引擎错误。' };
+  const ntext = coarseText({ id: 'job-n', status: 'coarse_ready', stage: 'done', dir: 'C:/out/job-n', timeline: normal });
+  assert.match(ntext, /引擎错误。粗看画面不受影响/);
+  assert.doesNotMatch(ntext, /。。/);
+});
+
+test('0.16.0 coarseText points at clean transcript.json without timed dialogue injection, and warns on failure', () => {
   const tl = timelineWithImages([sheetImage]);
   tl.transcript = { status: 'ok', sentenceCount: 2, sentences: [{ index: 1, start: 0, end: 1.2, text: '你好。' }, { index: 2, start: 1.2, end: 3.5, text: '世界。' }] };
   const text = coarseText({ id: 'job-a', status: 'coarse_ready', stage: 'done', dir: 'C:/out/job-a', timeline: tl });
-  assert.match(text, /音频台词（句级时间，秒；共 2 句）/);
-  assert.match(text, /#1 \| 0\.000-1\.200s \| 你好。/);
-  assert.match(text, /#2 \| 1\.200-3\.500s \| 世界。/);
+  assert.match(text, /台词：共 2 句，见 C:[\\/]out[\\/]job-a[\\/]audio[\\/]transcript\.json/);
+  assert.match(text, /仅 index\/text/);
+  assert.doesNotMatch(text, /音频台词|#1 \||0\.000-1\.200s|1\.200-3\.500s|你好。|世界。/);
   assert.doesNotMatch(text, /engine=|总耗时|词级|transcript\.txt/);
   tl.transcript = { status: 'failed', engine: 'sensevoice', error: '模型下载失败' };
   const failText = coarseText({ id: 'job-a', status: 'coarse_ready', stage: 'done', dir: 'C:/out/job-a', timeline: tl });
   assert.match(failText, /^粗看完成：jobId=job-a/);
   assert.match(failText, /警告（音频转写）：失败（engine=sensevoice）：模型下载失败/);
   assert.match(failText, /粗看画面不受影响/);
+  assert.match(failText, /显式传 audio:false/);
+});
+
+test('0.16.1 L1: coarseText reports actual image count and preserves a delivery note on repeat/no-image responses', () => {
+  const tl = timelineWithImages([sheetImage]);
+  const job = { id: 'job-a', status: 'coarse_ready', stage: 'done', dir: 'C:/out/job-a', timeline: tl };
+  const first = coarseText(job, false, { returnedImages: 1, note: '' });
+  assert.match(first, /视频拼图：返回 1 张图片（1 张粗看拼图，按图片顺序）/);
+  const repeat = coarseText(job, false, { returnedImages: 0, note: '粗看图片已在此前结果中回传过；本次不重复附图，完整时间轴与图号映射仍返回。' });
+  assert.match(repeat, /视频拼图：本次未附图/);
+  assert.match(repeat, /已在此前结果中回传过/);
+  assert.doesNotMatch(repeat, /返回\s*1\s*张图片|本次附图/);
+  const missingService = coarseText(job, false, { returnedImages: 0, note: '宿主没有 attachments 服务，图片无法附图；已落盘到产物目录。' });
+  assert.match(missingService, /本次未附图/);
+  assert.match(missingService, /宿主没有 attachments 服务/);
+  assert.doesNotMatch(missingService, /返回\s*1\s*张图片/);
 });
 
 test('0.13.0 coarseText keeps essential pending/failure information (without details)', () => {

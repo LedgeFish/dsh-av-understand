@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-dsh-av-understand (avu) — 0.15.1
+dsh-av-understand (avu) — 0.17.0
 
 本项目的**自有代码**以 MIT License 发布，版权行为 `Copyright (c) 2026 F1sh`（见根目录 `LICENSE`）。本文件列出的第三方组件不属于该 MIT 授权范围，继续适用各自的原许可；本项目不会把第三方代码改标为 MIT。
 
@@ -13,7 +13,7 @@ dsh-av-understand (avu) — 0.15.1
 - **位置**：`src/storyboard/`（44 个 JS 文件）与 `src/ocr_bridge.py`；另有 `src/storyboard/LICENSE`、`src/storyboard/NOTICE`、`src/storyboard/CREDITS.md`。
 - **来源**：`dsh-video-storyboard` 0.9.0（本地安装的 profile 包），2026-12-27 内嵌；清单见 `docs/S3.5-vendored-storyboard-manifest.json`。上游仓库：<https://github.com/SAOS-3624/dsh-video-storyboard>。
 - **版权/许可**：`Copyright 2026 SAOS-3624`，Apache License, Version 2.0。完整许可与声明保留在 `src/storyboard/LICENSE`、`src/storyboard/NOTICE`；上游致谢保留在 `src/storyboard/CREDITS.md`。
-- **本地修改**：`src/storyboard/pipeline.js` 与 `src/storyboard/shadow.js` 为适配 avu 的下载视觉模型缓存/回退逻辑做了修改（文件内保留 S4.4 说明）；`docs/S3.5-vendored-storyboard-manifest.json` 的 `files[]` 记录当前发布文件 bytes/SHA-256，`modifiedFiles[]` 另记上游基线与当前哈希。
+- **本地修改**：`src/storyboard/pipeline.js` 与 `src/storyboard/shadow.js` 为适配 avu 的下载视觉模型缓存/回退逻辑做了修改（文件内保留 S4.4 说明）；0.16.1 起 `pipeline.js` 额外把可选的 `AbortSignal` 转发给切点扫描与视觉阶段，用于 avu >20min 视频的 600s 停止时限；0.17.0 起 `pipeline.js`/`shadow.js` 增加显式 `lnnPolicy`（默认 ratio 与上游 0.4 门禁行为一致）及切点聚类/召回/帧源缓存诊断（默认行为不变）；`docs/S3.5-vendored-storyboard-manifest.json` 的 `files[]` 记录当前发布文件 bytes/SHA-256，`modifiedFiles[]` 另记上游基线与当前哈希。
 - **说明**：avu 使用其中的 `scanShots`、`fitCanvas`、`frames`/`sheet` 拼图与 `runStoryboard`（调用时 `transcript:'off'`、`ocr:false`）等本地能力。上游的说话人分离/远端 ASR/字幕抓取/yt-dlp 等模块随 vendored 源码存在，但 avu 当前流程未调用这些网络或外部工具路径（详见隐私审计报告）。LNN/TRNN 权重不再随该内嵌代码分发（见第 3 节）。
 
 ### 1.2 dsh-voice-to-text 0.2.2 — MIT License

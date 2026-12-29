@@ -1,16 +1,17 @@
 // dsh-av-understand (avu) — Host plugin entry. Registers exactly three tools.
 // 0.4.0 contract: avu only extracts and returns images/time maps. Descriptions, inspect choices and answers belong to the calling model.
-import { readFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { JobManager } from './src/jobs.js';
 import { runCoarse } from './src/analyze.js';
 import { runInspect } from './src/inspect.js';
 import { resolveJobSource } from './src/resolve.js';
 import { serviceOf } from './src/runtime.js';
-import { Config as configSchema, DEFAULTS, DEFAULT_OUTPUT_ROOT, readConfig } from './src/config.js';
-import { coarseText, coarseImagesOf, inspectText } from './src/present.js';
-import { createAudioRuntime } from './src/audio.js';
+import { Config as configSchema, DEFAULTS, DEFAULT_OUTPUT_ROOT, readConfig, waitCompatibilityNotice } from './src/config.js';
+import { coarseText, inspectText } from './src/present.js';
+import { createAudioRuntime, resolveAnalyzeAudio } from './src/audio.js';
+import { attachCoarseImages } from './src/coarseImages.js';
+import { TaskHistoryStore, defaultTaskHistoryPath } from './src/taskHistory.js';
+import { waitSettled, resolveWaitPlan, TOOL_WAIT_TIMEOUT_MS, WAIT_FIXED_MAX_MS } from './src/waitBudget.js';
 import { registerSettingsRoutes } from './src/settingsRoutes.js';
 import { createCloudSecrets } from './src/cloudAsr.js';
 import { createArtifactCleanupController } from './src/artifactCleanup.js';
@@ -39,41 +40,21 @@ function tool(def) {
   };
 }
 
-async function attachCoarseImages(ctx, job) {
-  if (job.coarseImagesDelivered) return { images: [], note: '粗看图片已在此前结果中回传过；本次不重复附图，完整时间轴与图号映射仍返回。' };
-  const manifest = coarseImagesOf(job.timeline);
-  if (!manifest.length) return { images: [], note: '' };
-  const att = serviceOf(ctx, 'attachments');
-  if (!att || typeof att.saveImage !== 'function') return { images: [], note: '宿主没有 attachments 服务，图片无法附图；已落盘到产物目录。' };
-  try {
-    const refs = [];
-    for (const img of manifest) {
-      const data = await readFile(join(job.dir, img.file));
-      refs.push(await att.saveImage.call(att, {
-        data, mediaType: 'image/png',
-        name: `avu-${job.id}-image-${img.imageIndex}-${img.role === 'sheet' ? `sheet-${img.sheet}` : img.role}.png`,
-      }));
-    }
-    job.coarseImagesDelivered = true;
-    return { images: refs, note: '' };
-  } catch (e) {
-    // Never return a partial ordered list: that would shift the 1-based image numbers in the text.
-    return { images: [], note: `图片附图失败（文件已落盘；未部分回传以免图号错位）：${String(e?.message ?? e).slice(0, 200)}` };
-  }
-}
-
-async function renderCoarse(ctx, job, manager) {
+export async function renderCoarse(ctx, job, manager) {
   const pending = job.status === 'queued' || job.status === 'running';
-  let text = coarseText(job, pending);
   let images = [];
+  let delivery = null;
   if (!pending && (job.status === 'coarse_ready' || job.status === 'deep_ready')) {
     try {
       const a = await attachCoarseImages(ctx, job);
       images = a.images;
-      if (a.note) text += `\n${a.note}`;
+      delivery = { returnedImages: images.length, note: a.note || '' };
       if (images.length) await manager.persist(job).catch(() => {});
-    } catch (e) { text += `\n图片附图失败（文件已落盘）：${String(e?.message ?? e).slice(0, 200)}`; }
+    } catch (e) {
+      delivery = { returnedImages: 0, note: `图片附图失败（文件已落盘）：${String(e?.message ?? e).slice(0, 200)}` };
+    }
   }
+  const text = coarseText(job, pending, delivery);
   return {
     jobId: job.id, status: job.status, stage: job.stage,
     ...(job.failedStage ? { failedStage: job.failedStage } : {}),
@@ -87,31 +68,34 @@ async function renderCoarse(ctx, job, manager) {
   };
 }
 
-function waitSettled(job, ms) {
-  return new Promise((resolveWait) => {
-    const deadline = Date.now() + Math.max(0, ms);
-    const tick = () => {
-      if (job.status === 'coarse_ready' || job.status === 'deep_ready' || job.status === 'audio_ready' || job.status === 'failed') return resolveWait();
-      if (Date.now() >= deadline) return resolveWait();
-      setTimeout(tick, 120);
-    };
-    tick();
-  });
+function waitNote(wait) {
+  if (!wait || !wait.timedOut) return '';
+  const waited = Math.max(1, Math.round((wait.waitedMs || 0) / 1000));
+  const budget = Math.max(1, Math.round((wait.plan?.ms || 0) / 1000));
+  const mode = wait.plan?.mode === 'fixed' ? '固定上限' : (wait.plan?.mode === 'override' ? '本次指定' : '自动');
+  return `已自动等待约 ${waited} 秒（${mode}预算 ${budget} 秒${wait.plan?.bucket && !['fixed', 'override'].includes(wait.plan.bucket) ? `，时长档 ${wait.plan.bucket}` : ''}）；任务仍在后台继续，可调用 av_status({jobId}) 继续等待，无需连续轮询。`;
 }
 
 export async function apply(ctx, rawConfig = {}) {
   const initial = readConfig(rawConfig);
   const outputRoot = initial.outputRoot || process.env.AVU_OUTPUT_ROOT || DEFAULT_OUTPUT_ROOT;
   const logger = (m) => { try { ctx.logger?.info?.(m); } catch { /* ignore */ } };
+  const legacyWaitNotice = waitCompatibilityNotice(rawConfig);
+  if (legacyWaitNotice) logger(`[avu wait] ${legacyWaitNotice}`);
   const manager = new JobManager({ outputRoot, logger });
   await manager.init();
+  // P4: independent compact history ledger (outside outputRoot, survives T3 cleanup). Startup order is
+  // frozen: manager.init -> history load/backfill/reconcile -> routes/T3. Failure here must not block parsing.
+  const history = new TaskHistoryStore({ filePath: defaultTaskHistoryPath(), outputRoot: manager.outputRoot, logger: (m) => logger(`[avu history] ${m}`) });
+  try { await history.init({ activeIds: [] }); } catch (e) { logger(`[avu history] init failed, continuing without persisted history: ${String(e?.message ?? e)}`); }
+  manager.history = history;
   // S4.1: one shared local ASR worker (vendored voice-to-text core) for this plugin instance.
   const audioRuntime = createAudioRuntime({ log: logger });
   // T2: cloud ASR credentials live only in DSH's credentials seam, scoped to dsh-av-understand/<provider>.
   const cloudSecrets = createCloudSecrets(ctx.credentials);
   manager.onJob = async (job, { signal } = {}) => {
     const config = readConfig(rawConfig);
-    if (job.inputKind === 'url') await resolveJobSource(job, { config, manager });
+    if (job.inputKind === 'url') await resolveJobSource(job, { config, manager, signal });
     return runCoarse(job, { ctx, config, manager, audio: audioRuntime, cloudSecrets, signal });
   };
   // S4.2: sidebar settings page backend (config + audio model management).
@@ -119,7 +103,8 @@ export async function apply(ctx, rawConfig = {}) {
   // routes so it can reuse the route's model-download busy check.
   let cleanup = null;
   const settingsApi = registerSettingsRoutes(ctx, {
-    getConfig: () => readConfig(rawConfig), manager, audioRuntime, cloudSecrets, version: PLUGIN_VERSION,
+    getConfig: () => readConfig(rawConfig), manager, audioRuntime, history, cloudSecrets, version: PLUGIN_VERSION,
+    getWarnings: () => { const w = waitCompatibilityNotice(rawConfig); return w ? [w] : []; },
     log: (m) => logger(`[avu settings] ${m}`),
     onConfigSaved: (keys) => {
       if (cleanup && keys.some((k) => k === 'artifactCleanupEnabled' || k === 'artifactCleanupRetentionDays')) void cleanup.runNow('config');
@@ -133,33 +118,49 @@ export async function apply(ctx, rawConfig = {}) {
 
   const analyze = tool({
     name: 'av_analyze',
-    description: "提交一个视频并开始粗看：input 可以是本地视频文件路径，也可以是抖音/B站视频分享链接或分享文案（插件内部解析短链、取源并下载为本地文件，再走与本地视频相同的粗看管线）。插件只做本地抽帧、切镜、拼图，不调用视觉模型、不生成画面描述或回答。**模型收到的结果尽量精简**：粗看完成只返回 jobId、粗看拼图（链接任务若有平台封面，则排在最前、非视频帧）、必要的警告（如缺模型回退/转写失败），以及产物 timeline.json 的路径提示；传 audio:true 或纯音频时还返回句级音频台词。完整时间轴、切点、帧号映射、预算等详细数据只写入产物 timeline.json，不直接返回（提示：只看画面理解视频无需阅读该文件）。返回图片按“平台封面（若有，非视频帧）→ 粗看拼图”排序；拼图是 3×5 均匀网格（默认最多 4 张 → 60 格），粗看统一编号 frameNo 等细节见 timeline.json。等待超时返回 pending，用 av_status 续查；需要更密更高清的画面时用 av_inspect。S4.1 起支持音频：本地纯音频文件（mp3/wav/m4a 等）可直接作为 input，只转写不抽帧（状态 audio_ready）；视频可传 audio:true，在粗看后追加音频台词（转写失败只警告，不丢弃已完成粗看）。转写不生成回答，不做说话人分离/情绪识别。",
+    description: "提交一个视频/链接并开始粗看：input 可以是本地视频或纯音频文件路径，也可以是抖音/B站视频分享链接或分享文案（插件内部解析短链、取源并下载为本地文件，再走相同粗看管线）。插件只做本地抽帧、切镜、拼图与本地音频转写，不调用视觉模型、不生成画面描述或回答。0.16.0 起默认按视频时长自动等待到完成/失败（约 2× 实测解析时间，有下限与超长回退；见 waitMode：auto 默认、fixed 用 waitMs）；超出等待预算返回 pending（含 jobId/stage），任务继续在后台跑，用 av_status 继续等待，不取消任务。视频/链接在本地默认 audio:true，显式 audio:false 才跳过；云端 ASR 已启用时，视频/链接未显式 audio:true 不转写/不上传（纯音频文件仍按其转写任务执行，使用当前引擎，云端已启用时会发送）。模型侧结果保持精简：返回 jobId、图片（链接封面若有仍单列在前）、必要警告和产物路径；**不再注入带时间戳台词**；台词只读 <artifactDir>/audio/transcript.json（仅句级 index/text + 可选非空平台 chapters/summary），完整句级时间戳/引擎/耗时在 timeline.transcript。需要更密画面时用 av_inspect。",
     parameters: {
       type: 'object',
       properties: {
         input: { type: 'string', description: '本地视频或纯音频文件的路径（绝对路径最稳妥），或抖音/B站视频链接、包含链接的分享文案（如 https://v.douyin.com/... 或 https://www.bilibili.com/video/BV...）。本地纯音频（mp3/wav/m4a/aac/flac/ogg/opus 等）自动走转写，不抽帧。' },
-        audio: { type: 'boolean', description: '可选。视频任务传 true 时，在粗看完成后追加音频转写（timeline.transcript：引擎/语言/文本/句级时间戳；含词级时间戳的完整 transcript.json 落在产物目录）。默认 false（纯画面、最省时）。纯音频任务无需传。转写失败不会丢弃已完成的粗看画面。' },
+        audio: { type: 'boolean', description: '可选布尔。本地视频/链接默认 true（粗看后本地转写）；显式 false 跳过音频（纯音频文件仍始终转写）。云端 ASR 已启用时，视频/链接未显式传 true 不转写/不上传；显式 true 才使用已启用云端；纯音频文件仍按其转写任务执行（云端已启用时会发送）。转写结果：audio/transcript.json 仅句级 index/text（+可选非空平台 chapters/summary）；完整句级 start/end/引擎/耗时/失败信息在 timeline.transcript。转写失败只警告，不丢粗看画面。' },
       },
       required: ['input'],
     },
-    timeoutMs: 300000,
-    async execute(args) {
+    timeoutMs: TOOL_WAIT_TIMEOUT_MS,
+    async execute(args, exec) {
       const config = readConfig(rawConfig);
-      const job = await manager.submit(args?.input, { audio: args?.audio === true });
-      await waitSettled(job, Number(config.waitMs) || DEFAULTS.waitMs);
-      return await renderCoarse(ctx, job, manager);
+      const job = await manager.submit(args?.input, { audio: resolveAnalyzeAudio(args?.audio, config) });
+      const wait = await waitSettled(job, { signal: exec?.signal, getPlan: () => resolveWaitPlan(job, config) });
+      if (wait.error) throw wait.error;
+      const result = await renderCoarse(ctx, job, manager);
+      if (job.status === 'queued' || job.status === 'running') result.text += `\n${waitNote(wait)}`;
+      return result;
     },
   });
 
   const status = tool({
     name: 'av_status',
-    description: '续查 av_analyze 提交的任务：返回当前阶段；完成时返回精简结果（jobId、图片与音频台词，若有；拼图只在该任务首次成功回传时附带，不重复附图，并提示产物 timeline.json 路径），失败时返回 failedStage、failureCode、原因与建议。完整时间轴等详细数据在产物 timeline.json，不直接返回。不是独立粗看入口。',
-    parameters: { type: 'object', properties: { jobId: { type: 'string', description: 'av_analyze 返回的 jobId。' } }, required: ['jobId'] },
-    timeoutMs: 15000,
+    description: "续查 av_analyze 提交的任务，并可按等待模式等待：省略 waitMs 时按当前设置（默认 auto 按视频时长动态等待；fixed 用 waitMs 固定上限）；可传 waitMs=0–840000 临时覆盖，0=立即返回。等待受 DSH 工具超时保护并响应取消信号；超预算返回 pending（含 jobId），任务继续，不取消后台任务。完成/失败返回精简结果（jobId、首次成功交付的粗看图片、警告、失败原因/建议、产物路径）；图片只在该任务首次成功回传时附带，不重复附图；台词只读 audio/transcript.json，完整时间戳在 timeline.json。不是独立粗看入口。",
+    parameters: { type: 'object', properties: { jobId: { type: 'string', description: 'av_analyze 返回的 jobId。' }, waitMs: { type: 'number', description: '可选：本次等待预算（毫秒，0–840000）；0=立即返回；省略按 waitMode（auto 动态等待，fixed 用 waitMs 配置）。超预算返回 pending 和 jobId，任务继续。' } }, required: ['jobId'] },
+    timeoutMs: TOOL_WAIT_TIMEOUT_MS,
     isConcurrencySafe() { return true; },
-    async execute(args) {
+    async execute(args, exec) {
       const job = manager.get(args?.jobId);
-      return await renderCoarse(ctx, job, manager);
+      const config = readConfig(rawConfig);
+      let override;
+      if (args?.waitMs !== undefined) {
+        override = Number(args.waitMs);
+        if (!Number.isFinite(override) || override < 0 || override > WAIT_FIXED_MAX_MS) throw new Error(`waitMs 必须是 0–${WAIT_FIXED_MAX_MS} 的毫秒数`);
+      }
+      let wait = null;
+      if (override !== 0) {
+        wait = await waitSettled(job, { signal: exec?.signal, getPlan: () => resolveWaitPlan(job, config, { overrideMs: override }) });
+        if (wait.error) throw wait.error;
+      }
+      const result = await renderCoarse(ctx, job, manager);
+      if ((job.status === 'queued' || job.status === 'running') && wait?.timedOut) result.text += `\n${waitNote(wait)}`;
+      return result;
     },
   });
 
@@ -216,6 +217,7 @@ export async function apply(ctx, rawConfig = {}) {
   cleanup.start();
   return () => {
     try { cleanup.stop(); } catch { /* ignore */ }
+    void history.flush().catch(() => {});
     for (const d of disposers.reverse()) { try { d?.(); } catch { /* ignore */ } }
     // Stop the audio worker (native models hold memory) when the plugin is unloaded.
     void audioRuntime.dispose().catch(() => {});

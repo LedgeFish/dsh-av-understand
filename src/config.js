@@ -14,11 +14,15 @@ export const DEFAULTS = {
   outputRoot: DEFAULT_OUTPUT_ROOT,
   artifactCleanupEnabled: true,
   artifactCleanupRetentionDays: 3,
+  // 0.16.0: auto = dynamic budget by media duration (waitMs is ignored); fixed = legacy waitMs cap.
+  waitMode: 'auto',
   waitMs: 150000,
   fetchHotComments: false,
   budget: 2400000,
   maxSheets: 4,
   coarseFloorSec: 5,
+  // 0.17.0: 'ratio' (default) keeps the historical 0.4 LNN takeover gate; 'off'/'force' are explicit opt-ins.
+  lnnPolicy: 'ratio',
   integralSeconds: 6,
   maxCanvasSide: 1900,
   inspectMode: 'adaptive',
@@ -75,7 +79,8 @@ const STRATEGIES = ['standard', 'auto', 'compact', 'native', 'skim', 'full', 'br
 const schema = {};
 if (z) {
   Object.assign(schema, {
-    waitMs: live(z.number().min(1000).max(900000).step(1000).default(DEFAULTS.waitMs).description('av_analyze 同步等待上限（毫秒）；超时返回 pending，由 av_status 续查。')),
+    waitMode: live(z.union(['auto', 'fixed']).default(DEFAULTS.waitMode).description('av_analyze/av_status 的等待模式（默认 auto）。auto=按视频时长动态等待（约 2× 实测解析时间；≤30s/30s–3min 最短 60 秒，3–10min 120 秒，10min 以上/未知时长保守回退 5–10 分钟）；fixed=使用 waitMs 作为固定上限。旧配置单独写 waitMs 而没写 waitMode 时不再截断动态等待，只作为兼容提示。')),
+    waitMs: live(z.number().min(1000).max(840000).step(1000).default(DEFAULTS.waitMs).description('仅当 waitMode=fixed 时生效的固定等待上限（毫秒，1000–840000）；超时返回 pending 和 jobId，任务继续，由 av_status 续查。默认 waitMode=auto 时本项不生效（自动按视频时长动态等待），因此旧 profile 的 waitMs=15000 不会把动态等待截成 15 秒。')),
     fetchHotComments: live(z.boolean().default(DEFAULTS.fetchHotComments).description('链接任务是否额外请求平台热评；默认 false（关闭）。关闭时不请求评论接口，metadata 不含热评相关字段。')),
     maxInspectsPerJob: live(z.number().min(0).max(10000).step(1).default(DEFAULTS.maxInspectsPerJob).description('每个视频任务默认可精看的次数：0 = 不限制，正整数 = 上限。用户明确要求更多次时，模型可在 av_inspect 传 maxInspects 临时覆盖。')),
     inspectMode: live(z.union(['adaptive', 'uniform'].map((s) => z.const(s))).default(DEFAULTS.inspectMode).description('精看抽帧模式，默认 adaptive（按画面变化自适应）：静态画面约每 2 秒一帧（由 inspectStaticSec 决定），动作/变化区自动加密，并优先保留高分尖峰时刻；uniform 是旧的固定等间隔回滚档，不扫描画面、行为与 0.5.0 一致，只在想完全复现旧版或排查问题时选它。调 strategy/阈值都不需要改本项；av_inspect 可临时传 mode 覆盖，不写回配置。')),
@@ -88,6 +93,7 @@ if (z) {
     inspectPeakAbs: live(z.number().min(1).max(100).step(0.5).default(DEFAULTS.inspectPeakAbs).description('【自适应进阶阈值，通常保持默认】尖峰必取的绝对分地板（score 1–100，默认 15）：在 ±inspectPeakHalfWindowSec 内是局部最大、且分数不低于本值的帧会作为高分峰按分数优先保留，确保一闪而过的动作/换页不被积分或底网漏掉。调高→更严格、小变化不再算尖峰（省帧但可能漏抓小尖峰）；调低→更容易抓到小变化，但静态噪声（实测静态最高约 6 分）或轻微晃动可能误入为尖峰。只有某些低对比素材确实漏了明显变化，或静态窗口出现误报时才改；它与 inspectPeakHalfWindowSec（局部窗口）、inspectFillFloor（补位门槛）、inspectFps（峰间距 minGap）、inspectMaxFrames 互相影响。')),
     inspectPeakHalfWindowSec: live(z.number().min(0.05).max(2).step(0.05).default(DEFAULTS.inspectPeakHalfWindowSec).description('【自适应进阶阈值，通常保持默认】尖峰局部最大窗口的半宽（秒，默认 0.2，范围 0.05–2）：某帧要在前后各 0.2 秒内分数最高才算局部最大尖峰。调小→窗口更窄、相邻近的多个高分帧更容易各自成峰（动作区可抽到更密的小峰，但可能多出重复点）；调大→只保留更稀疏的大峰（省帧但会压下邻近小峰）。只有想抓更密的小尖峰或想合并相邻峰时才改；与 inspectPeakAbs（必须达到的分数）、inspectFps（峰之间仍需 ≥1/fps）、inspectMaxFrames 互相影响。')),
     inspectFillFloor: live(z.number().min(0).max(100).step(0.5).default(DEFAULTS.inspectFillFloor).description('【自适应进阶阈值，通常保持默认】高变化补位的最低分（score 0–100，默认 10）：尖峰/底线/运动点确定后，若还有名额，就按分数从高到低补入“分数不低于本值且与已选点间隔 ≥1/fps”的帧；静态窗口分数都低于本值，所以不会补位。调低→补位更多、动作区更密（更费图，接近上限）；调高→补位更少、更省图，但低谷变化可能不被补到。只在动作区补位不足/过多、或想调整省图程度时改；与 inspectFps（最小间隔）、inspectMaxFrames（剩余名额）、inspectPeakAbs（哪些已先占位）、inspectMotionEquivSec 互相影响。')),
+    lnnPolicy: live(z.union(['ratio', 'off', 'force']).default(DEFAULTS.lnnPolicy).description('LNN 场景/切点接管策略（0.17.0，默认 ratio）。ratio=保留 0.4 兜底：模型刀数不到 HSV 的 40% 就退回 HSV；off=显式禁用 LNN 接管，只用 HSV（不跑模型）；force=显式跳过 0.4 兜底，只要模型出点就接管，可能漏切，仅用于已确认素材。默认 ratio 与旧版行为一致；切换只影响之后的任务。')),
     coarseFloorSec: live(z.number().min(0).max(30).step(1).default(DEFAULTS.coarseFloorSec).description('粗看低变化时间底网（秒），默认 5，0 = 关闭，开启时范围 2–30（填 1 按 2 处理）。规则：以真切点 + 积分点 + 0/片尾为锚点，若相邻锚点之间没有任何切点/积分点且段长 > 本值，就把该长段对半分，在每一半的中点各取一帧（原中点帧被替换，净 +1 帧）。同为无切点长段时按段长从长到短优先，floor 帧排在锚点之后、高分补位之前。调小（更密）→更容易触发、补帧更多，更不容易漏掉安静长镜头里的语义，但帧数/费用增加且受该时长档 maxFrames 硬顶；调大→更省帧但长段可能只留一帧；0 = 关闭，则只在 minFrames 不足时才继续拆最长段。只看时间、不看分数，不影响 av_inspect。它与时长档 minFrames/maxFrames、maxSheets（容量）互相影响。')),
     integralSeconds: live(z.number().min(1).max(30).step(1).default(DEFAULTS.integralSeconds).description('粗看积分锚点的等价秒数（默认 6，范围 1–30）：积分阈值 T = 4 × 30 × 本值（分数·帧），画面持续变化累够 T 才在锚点里加一个积分点（假切点）。S3.4 起所有时长档统一使用本值，不再按时长拉长。调小→积分点更密、粗看更费；调大→更稀、更省。它只影响锚点（切点/积分点）的生成，不是固定等间隔抽样；低变化长段由 coarseFloorSec 兜底。')),
     maxSheets: live(z.number().min(1).max(4).step(1).default(DEFAULTS.maxSheets).description('粗看最多返回几张拼图，默认 4，范围 1–4。S3.4 起粗看用 avu 自有固定 3 列×5 行 = 15 格/张 的均匀网格（同格同尺寸、最后一张不足 15 格留白、不放大剩余格），所以有效容量 = maxSheets×15。实际帧数上限 = min(时长档 maxFrames, maxSheets×15)；若该容量小于当前时长档 minFrames（硬底线），粗看会在扫描前明确报错并提示至少需要几张，不会悄悄缩格或降低 min。调大→能容纳更多帧（默认 4 张=60 格，覆盖 >20min 档的 max 60）、张数/看图费用增加；调小→省图，但会压低有效帧数并通过上述冲突或达不到档表 max。')),
@@ -97,7 +103,7 @@ if (z) {
     inspectBudget: live(z.number().min(300000).max(6000000).step(50000).default(DEFAULTS.inspectBudget).description('精看每张放大拼图的像素预算。')),
     inspectMaxCanvasSide: live(z.number().min(640).max(1920).step(10).default(DEFAULTS.inspectMaxCanvasSide).description('精看放大拼图长边上限（像素）。')),
     // Infrastructure paths stay in cordis.patch.yml; they are not model-facing defaults.
-    outputRoot: z.string().default(DEFAULTS.outputRoot).description('任务产物输出根目录；默认 <插件目录>/results。每次任务在其下新建 <名称>_<时间戳>/，内含 video/（sheet-N、inspect-N 拼图）、audio/（只有一份 transcript.json）与根目录的 run.log、job.json、timeline.json。留空则回退到环境变量 AVU_OUTPUT_ROOT 或内置默认。在侧栏修改此目录并保存时，会把旧目录下含 job.json 或 timeline.json 的 avu 任务子目录迁移到新目录（同名冲突不覆盖；非任务目录留在原处；有任务运行/排队时拒绝修改），然后自动重载插件。'),
+    outputRoot: z.string().default(DEFAULTS.outputRoot).description('任务产物输出根目录；默认 <插件目录>/results。每次任务在其下新建 <名称>_<时间戳>/，内含 video/（sheet-N、inspect-N 拼图）、audio/（只有一份清洁 transcript.json：仅句级 index/text + 可选平台 chapters/summary；完整时间轴在 timeline.transcript）与根目录的 run.log、job.json、timeline.json。留空则回退到环境变量 AVU_OUTPUT_ROOT 或内置默认。在侧栏修改此目录并保存时，会把旧目录下含 job.json 或 timeline.json 的 avu 任务子目录迁移到新目录（同名冲突不覆盖；非任务目录留在原处；有任务运行/排队时拒绝修改），然后自动重载插件。'),
     browserCdpPort: z.number().min(0).max(65535).step(1).default(0),
     browserProfileDir: z.string().default(''),
     browserPath: z.string().default(''),
@@ -148,4 +154,22 @@ export function readConfig(rawConfig = {}) {
     if (current !== undefined) merged[key] = current;
   }
   return merged;
+}
+
+/**
+ * 0.16.0 compatibility notice: an explicit legacy waitMs in profile is not used to cap dynamic waiting
+ * unless waitMode is explicitly fixed. Never silently ignore it: the plugin logs this and the settings
+ * view shows it until the profile line is removed or waitMode=fixed is chosen.
+ * @param {object} rawConfig the plugin's raw config (values may be volatile refs)
+ * @returns {string|null}
+ */
+export function waitCompatibilityNotice(rawConfig = {}) {
+  if (!rawConfig || typeof rawConfig !== 'object') return null;
+  if (!Object.prototype.hasOwnProperty.call(rawConfig, 'waitMs')) return null;
+  const rawMode = read(rawConfig.waitMode);
+  const mode = String(rawMode ?? 'auto').trim().toLowerCase() === 'fixed' ? 'fixed' : 'auto';
+  if (mode === 'fixed') return null;
+  const rawWait = read(rawConfig.waitMs);
+  if (rawWait === undefined || rawWait === null) return null;
+  return `检测到旧配置 waitMs=${rawWait}：0.16.0 默认 waitMode=auto，仅按视频时长动态等待；waitMs 只在 waitMode=fixed 时作为固定上限生效。当前不会用 ${rawWait} ms 截断动态等待。若想用固定上限，请在设置中把 waitMode 设为 fixed；否则可从 profile 的 cordis.patch.yml 删除 waitMs 行。`;
 }

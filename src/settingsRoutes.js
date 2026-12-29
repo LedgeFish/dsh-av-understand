@@ -1,8 +1,8 @@
 // S4.2 UI settings backend: configuration (through the profile configEditor) and
 // audio-model management for the sidebar settings page. One prefix route on webServer.
 import { readFileSync } from 'node:fs';
-import { readdir, rm, stat } from 'node:fs/promises';
-import { join, relative, isAbsolute, resolve } from 'node:path';
+import { readdir, rm, stat, lstat, realpath, readFile } from 'node:fs/promises';
+import { basename, join, relative, isAbsolute, resolve } from 'node:path';
 import { DEFAULTS, Config, readConfig } from './config.js';
 import { ModelStore } from './stt/host/model-store.js';
 import { catalogEntry } from './stt/shared/models.js';
@@ -10,6 +10,7 @@ import { effectiveAudioEngine, audioDataRoot, parseAudioOrigins, DEFAULT_AUDIO_D
 import { VISUAL_MODELS, visualModelDir, visualModelStatus, downloadVisualModel } from './visualModels.js';
 import { migrateArtifacts, rollbackArtifactMigration, migrateModelStore, rollbackModelMigration, sameOutputPath } from './artifactMigration.js';
 import { CLOUD_PROVIDER_IDS, CLOUD_PROVIDER_INFO, CLOUD_CONFIG_DEFAULTS, createCloudSecrets, cloudCredentialStatus, testCloudProvider } from './cloudAsr.js';
+import { mergeLogItems, buildHistoryItem, paginateLogItems, parseLogLimit, sanitizeLogText, readLogTail, isActiveStatus, isDirectChild } from './taskHistory.js';
 
 export const API_PREFIX = '/dsh-av-understand';
 export const CONFIG_KEYS = new Set(Object.keys(Config?.dict ?? {}));
@@ -23,7 +24,7 @@ export const AUDIO_MODELS = Object.freeze([
   { kind: 'punctuation', id: 'ct-transformer-zh-en-2024-04-12', label: 'CT-Transformer 标点 · zh/en', purpose: 'Paraformer 引擎的标点恢复模型（Paraformer 自身不输出标点）。', engines: ['paraformer'] },
 ]);
 
-class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
+class HttpError extends Error { constructor(status, message, code) { super(message); this.status = status; if (code) this.code = code; } }
 
 function sendJson(res, status, payload) {
   if (res.writableEnded) return;
@@ -75,7 +76,7 @@ async function dirBytes(dir) {
 /**
  * @param {any} ctx  @param {{ getConfig: () => any, manager: any, audioRuntime: any, version?: string, log?: (m: string) => void }} deps
  */
-export function registerSettingsRoutes(ctx, { getConfig, manager, audioRuntime, version = '', log = () => {}, fetch: fetchImpl, visualModels = VISUAL_MODELS, cloudSecrets = null, cloudFetch = undefined, onConfigSaved = null }) {
+export function registerSettingsRoutes(ctx, { getConfig, manager, audioRuntime, history = null, version = '', log = () => {}, fetch: fetchImpl, visualModels = VISUAL_MODELS, cloudSecrets = null, cloudFetch = undefined, onConfigSaved = null, getWarnings = () => [] }) {
   // T2: cloud credentials are read only from the DSH credentials seam; this module never returns their values.
   const secrets = cloudSecrets || createCloudSecrets(ctx?.credentials || null);
   /** @type {Map<string, any>} */
@@ -179,7 +180,10 @@ export function registerSettingsRoutes(ctx, { getConfig, manager, audioRuntime, 
       modelsRoot: modelsRootNow, visualModelsRoot: resolve(modelsRootNow, 'visual'),
       defaultModelsRoot, defaultVisualModelsRoot: resolve(defaultModelsRoot, 'visual'),
     };
-    return { config, defaults: schemaDefaults(), paths, version: currentVersion, restartKeys: [...RESTART_KEYS], engines: ['sensevoice', 'paraformer'] };
+    let warnings = [];
+    try { warnings = getWarnings() || []; } catch { warnings = []; }
+    if (!Array.isArray(warnings)) warnings = [];
+    return { config, defaults: schemaDefaults(), paths, version: currentVersion, restartKeys: [...RESTART_KEYS], engines: ['sensevoice', 'paraformer'], warnings: warnings.map((w) => String(w).slice(0, 1000)) };
   }
 
   async function saveConfig(patch) {
@@ -422,6 +426,106 @@ export function registerSettingsRoutes(ctx, { getConfig, manager, audioRuntime, 
     return { jobId: job.id, status: job.status, stage: job.stage };
   }
 
+  /* ------------------------------------------------------------ P4 (0.18.0) parse log ledger API */
+  const LOG_STATUS_LABEL = { queued: '排队中', running: '进行中', failed: '失败', coarse_ready: '已完成', deep_ready: '已完成', audio_ready: '已完成', interrupted: '已中断' };
+  const logOutputRoot = () => resolve(String(readConfig(getConfig()).outputRoot || process.env.AVU_OUTPUT_ROOT || DEFAULTS.outputRoot));
+  const logRoots = (item) => [...new Set([logOutputRoot(), history?.outputRoot, item?.outputRoot].filter(Boolean).map((x) => resolve(String(x))))];
+  function requireHistory() { if (!history) throw new HttpError(503, '日志台账不可用'); return history; }
+  function managerLogItems() {
+    const root = logOutputRoot();
+    return [...(manager?.jobs?.values?.() ?? [])].map((job) => buildHistoryItem(job, { timeline: job.timeline || null, outputRoot: root, fallbackUpdatedAt: new Date().toISOString() })).filter(Boolean);
+  }
+  function mergedLogs() {
+    const h = requireHistory();
+    return mergeLogItems(h.listItems(), managerLogItems(), { clearedAt: h.clearedAt });
+  }
+  async function inspectLogArtifact(item) {
+    const id = item.jobId;
+    const roots = logRoots(item);
+    const dirs = [];
+    if (item.artifactDir) {
+      const a = resolve(String(item.artifactDir));
+      if (!roots.some((r) => isDirectChild(r, a))) return { state: 'unavailable', available: false, dir: null };
+      dirs.push(a);
+      // Output-root migration: the same task folder name under the current root may hold the moved artifact.
+      for (const r of roots) { const b = join(r, basename(a)); if (isDirectChild(r, b)) dirs.push(b); }
+    }
+    // A recorded artifactDir outside every allowed root is unsafe/unavailable, never "cleaned".
+    if (item.artifactDir && dirs.length === 0) return { state: 'unavailable', available: false, dir: null };
+    let sawDir = false;
+    for (const dir of [...new Set(dirs)]) {
+      const st = await lstat(dir).catch(() => null);
+      if (!st) continue;
+      sawDir = true;
+      if (!st.isDirectory() || st.isSymbolicLink()) return { state: 'unavailable', available: false, dir: null };
+      let real; try { real = await realpath(dir); } catch { return { state: 'unavailable', available: false, dir: null }; }
+      if (!roots.some((r) => isDirectChild(r, real))) return { state: 'unavailable', available: false, dir: null };
+      const jp = join(real, 'job.json');
+      const jst = await lstat(jp).catch(() => null);
+      if (!jst || !jst.isFile() || jst.isSymbolicLink()) return { state: 'unavailable', available: false, dir: null };
+      let job; try { job = JSON.parse(await readFile(jp, 'utf8')); } catch { return { state: 'unavailable', available: false, dir: null }; }
+      if (!job || job.id !== id) return { state: 'unavailable', available: false, dir: null };
+      return { state: 'available', available: true, dir: real };
+    }
+    return { state: sawDir ? 'unavailable' : 'cleaned', available: false, dir: null };
+  }
+  async function logFileAvailable(dir) {
+    if (!dir) return false;
+    const st = await lstat(join(dir, 'run.log')).catch(() => null);
+    return Boolean(st && st.isFile() && !st.isSymbolicLink());
+  }
+  function publicLogItem(item, check) {
+    const { artifactDir: _a, outputRoot: _o, ...rest } = item;
+    return { ...rest,
+      reason: rest.reason ? sanitizeLogText(rest.reason) : null,
+      artifactAvailable: check.available === true,
+      artifactState: check.available ? 'available' : (check.state === 'cleaned' ? 'cleaned' : 'unavailable'),
+      statusLabel: LOG_STATUS_LABEL[item.status] || item.status,
+    };
+  }
+  async function listLogs(url) {
+    const h = requireHistory();
+    let limit; let page;
+    try {
+      limit = parseLogLimit(url.searchParams.get('limit'));
+      page = paginateLogItems({ items: mergedLogs(), limit, cursor: url.searchParams.get('cursor'), status: url.searchParams.get('status') || 'all' });
+    } catch (e) { if (e?.code === 'invalid_limit' || e?.code === 'invalid_cursor' || e?.code === 'invalid_status') throw new HttpError(400, e.code, e.code); throw e; }
+    const items = [];
+    for (const item of page.items) {
+      const check = await inspectLogArtifact(item);
+      items.push({ ...publicLogItem(item, check), logAvailable: await logFileAvailable(check.dir) });
+    }
+    return { items, nextCursor: page.nextCursor, activeCount: page.activeCount, total: page.total, generatedAt: new Date().toISOString(), ...(h.degraded ? { historyDegraded: true, ...(h.corruptFile ? { corruptFile: basename(h.corruptFile) } : {}) } : {}) };
+  }
+  async function logDetail(id) {
+    requireHistory();
+    const item = mergedLogs().find((x) => x.jobId === id);
+    if (!item) throw new HttpError(404, '找不到该解析任务日志');
+    const check = await inspectLogArtifact(item);
+    const out = publicLogItem(item, check);
+    out.artifactDir = (check.available || check.state === 'cleaned') ? (item.artifactDir || check.dir || null) : null;
+    let recentLog = null;
+    if (check.available) {
+      const lp = join(check.dir, 'run.log');
+      const lst = await lstat(lp).catch(() => null);
+      if (lst && lst.isFile() && !lst.isSymbolicLink()) {
+        const tail = await readLogTail(lp);
+        if (tail.available) recentLog = { text: tail.text, lines: tail.lines, bytes: tail.bytes, totalBytes: tail.totalBytes, truncated: tail.truncated, ...(tail.truncatedBytes ? { truncatedBytes: true } : {}), ...(tail.truncatedLines ? { truncatedLines: true } : {}) };
+      }
+    }
+    out.logAvailable = Boolean(recentLog);
+    out.recentLog = recentLog;
+    return out;
+  }
+  async function clearLogs(body) {
+    const h = requireHistory();
+    if (body?.confirm !== true) throw new HttpError(400, '需要二次确认（confirm=true）才能清空日志；不会删除任务产物', 'confirmation_required');
+    const result = await h.clear({ keepActive: true });
+    log(`logs cleared: ${result.cleared} record(s); active kept=${result.keptActive}; artifacts untouched`);
+    return { ok: true, cleared: result.cleared, keptActive: result.keptActive, persisted: result.persisted, clearedAt: result.clearedAt, activeCount: mergedLogs().filter((i) => isActiveStatus(i.status)).length, note: '仅清空日志台账/历史记录；未删除任务产物、图片、音频、timeline 或进行中的任务。' };
+  }
+  async function detailWithDecode(raw) { let id; try { id = decodeURIComponent(raw); } catch { throw new HttpError(400, 'jobId 编码不合法'); } return logDetail(id); }
+
   function parseJobView(id) {
     let job;
     try { job = manager.get(id); } catch { throw new HttpError(404, '找不到该解析任务（可能插件已重载）'); }
@@ -460,6 +564,9 @@ export function registerSettingsRoutes(ctx, { getConfig, manager, audioRuntime, 
     if (parts[0] === 'cloud' && parts[1] === 'credentials' && parts.length === 2 && method === 'PUT') { sendJson(res, 200, await saveCloudCredentials(await readJsonBody(req))); return; }
     if (parts[0] === 'cloud' && parts[1] === 'credentials' && parts[2] === 'clear' && method === 'POST') { sendJson(res, 200, await clearCloudCredentials(await readJsonBody(req))); return; }
     if (parts[0] === 'cloud' && parts[1] === 'test' && method === 'POST') { sendJson(res, 200, await runCloudTest(await readJsonBody(req))); return; }
+    if (parts[0] === 'logs' && parts.length === 1 && method === 'GET') { sendJson(res, 200, await listLogs(url)); return; }
+    if (parts[0] === 'logs' && parts.length === 1 && method === 'DELETE') { sendJson(res, 200, await clearLogs(await readJsonBody(req))); return; }
+    if (parts[0] === 'logs' && parts[1] && parts.length === 2 && method === 'GET') { sendJson(res, 200, await detailWithDecode(parts[1])); return; }
     if (parts[0] === 'parse' && parts.length === 1 && method === 'POST') { sendJson(res, 202, await startParse(await readJsonBody(req))); return; }
     if (parts[0] === 'parse' && parts[1] && parts.length === 2 && method === 'GET') { sendJson(res, 200, parseJobView(parts[1])); return; }
     throw new HttpError(404, '未知接口');
@@ -471,7 +578,7 @@ export function registerSettingsRoutes(ctx, { getConfig, manager, audioRuntime, 
       try { await dispatch(req, res); }
       catch (e) {
         const status = Number(e?.status) || 500;
-        if (!res.headersSent) sendJson(res, status, { error: { message: String(e?.message ?? e).slice(0, 600) } });
+        if (!res.headersSent) sendJson(res, status, { error: { ...(e?.code ? { code: String(e.code) } : {}), message: String(e?.message ?? e).slice(0, 600) } });
         else { try { res.end(); } catch { /* closed */ } }
       }
     },

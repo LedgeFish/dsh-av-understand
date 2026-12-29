@@ -55,7 +55,7 @@ import { extractFrameWithFallback, extractFramesBatched, mapPool } from './frame
 import { correctByOnScreenSubs } from './ocr-subs.js';
 import { resolveHwaccel } from './hwaccel.js';
 import {
-  DEFAULT_SCENE_DETECTOR, liquidDecision, normalizeSceneDetector, openFrameTap,
+  DEFAULT_SCENE_DETECTOR, liquidDecision, normalizeLnnPolicy, normalizeSceneDetector, openFrameTap,
   resolveSceneModelChoice, SCENE_DETECTORS, sceneAlgorithmLabel, shadowLogPath, shadowPass,
 } from './shadow.js';
 
@@ -205,6 +205,8 @@ export async function runStoryboard(opts) {
      * 并在清单里写明 `requested/applied/note`。见 `shadow.js` 的 `liquidDecision`。
      */
     sceneDetector = DEFAULT_SCENE_DETECTOR,
+    /** 0.17.0: explicit LNN takeover policy; 'ratio' (default) keeps the historical 0.4 gate. */
+    lnnPolicy = 'ratio',
     /**
      * 配置层读到的提示（`readSceneConfig().note`）。
      *
@@ -290,8 +292,11 @@ export async function runStoryboard(opts) {
     ffmpegPath = DEFAULT_FFMPEG,
     ffprobePath = DEFAULT_FFPROBE,
     onProgress,
+    // 0.16.1: avu long-video stop deadline and other callers may cancel scan/shadow cooperatively.
+    signal,
   } = opts;
   if (!inputRaw) throw new Error('input is required');
+  signal?.throwIfAborted?.();
   if (!PICK_MODES.includes(pick)) throw new RangeError(`pick must be one of ${PICK_MODES.join('/')}`);
   if (!BURN_MODES.includes(burn)) throw new RangeError(`burn must be one of ${BURN_MODES.join('/')}`);
   // 旧名（quality / balanced / saver / frugal / thrifty / ultra）在这里换成新名，不报错
@@ -439,6 +444,9 @@ export async function runStoryboard(opts) {
   });
   if (sceneChoice.error) throw new Error(sceneChoice.error);
   const sceneMode = sceneChoice.mode;
+  // 0.17.0: off skips every model pass (hsv only); ratio is the unchanged default; force is explicit opt-in.
+  const lnnPolicyResolved = normalizeLnnPolicy(lnnPolicy);
+  const modelSceneEnabled = sceneMode !== 'hsv' && lnnPolicyResolved !== 'off';
   /**
    * 帧出口：扫描那一遍顺便把帧喂给模型，模型就不必再解一次码（见 `shadow.openFrameTap`）。
    *
@@ -451,7 +459,7 @@ export async function runStoryboard(opts) {
   let frameTap = null;
   // `precomputed` 时没有扫描、也就没有帧可喂；模型压根不会跑（见下面"接管"那段的 note），
   // 所以连模型都别加载 —— 白读 210 KB。
-  if (sceneMode !== 'hsv' && !planOnly && !textOnly && !precomputed && shadowFrames !== 'decode') {
+  if (modelSceneEnabled && !planOnly && !textOnly && !precomputed && shadowFrames !== 'decode') {
     frameTap = await openFrameTap({
       modelPath: sceneChoice.modelPath,
       modelKind: sceneMode === 'trnn' ? 'trnn' : 'cfc',
@@ -476,7 +484,7 @@ export async function runStoryboard(opts) {
       hwaccelUsed = hwaccel;
       const s = await scanShots({
         input, fps: info.fps, threshold, start: winStart, end: winStart + winDur,
-        minGap: capGap, ffmpegPath, hwaccel, onProgress,
+        minGap: capGap, ffmpegPath, hwaccel, onProgress, signal,
         // 只在真的开了模型时才挂帧出口；`hsv` 模式下它是 null，扫描里连一次判断都不多做
         ...(frameTap?.onFrame ? { onFrame: frameTap.onFrame } : {}),
         // 运动补偿口径（见 scan.js 头注释与 docs/REFERENCES.md）：
@@ -556,7 +564,10 @@ export async function runStoryboard(opts) {
       : null);
   let shadowInfo = null;
   let scenePred = null;
-  if (sceneMode !== 'hsv') {
+  if (sceneMode !== 'hsv' && !modelSceneEnabled) {
+    sceneNote = sceneNote ?? 'lnnPolicy=off：显式禁用 LNN 接管，使用 HSV';
+  }
+  if (modelSceneEnabled) {
     if (precomputed) {
       /**
        * `precomputed` 的契约是"切点由调用方给定，`resolveCuts` 原样返回、一个阶段都不跑"
@@ -583,6 +594,8 @@ export async function runStoryboard(opts) {
         stride: shadowStride,
         logPath, ffmpegPath,
         tap: frameTap,
+        signal,
+        scanCached: scan.cached === true,
         // 只在"自己解码"那条路上用到；与扫描同一档，避免缓存命中前后拿到两套像素
         hwaccel: hwaccelUsed,
       });
@@ -596,6 +609,7 @@ export async function runStoryboard(opts) {
           cutsHsv: shadowInfo.cutsHsv ?? cuts.length,
           cutsLiquid: shadowInfo.cutsLiquid ?? 0,
           error: shadowInfo.error ?? null,
+          policy: lnnPolicyResolved,
         });
         if (!verdict.accept) {
           sceneNote = verdict.reason;
@@ -630,6 +644,7 @@ export async function runStoryboard(opts) {
               scores: scan.stats?.map((s) => s.score),
             });
           }
+          if (verdict.warning) sceneNote = [sceneNote, verdict.warning].filter(Boolean).join(' ');
           trace.push(`scene:liquid:${cuts.length}->${next.length}`);
           cuts = next;
           refinedBursts.length = 0;   // hsv 链路的细扫结果与现在的 cuts 无关了
@@ -638,6 +653,18 @@ export async function runStoryboard(opts) {
       }
     }
   }
+
+  // 0.17.0 diagnostics copied to both manifest shapes (sceneDetector.diagnostics). The 0.4 decision
+  // still uses the raw cutsHsv/cutsLiquid counts; clustered counts/recall are diagnostic only.
+  const sceneDiagnostics = shadowInfo?.ok === true ? {
+    cutsHsv: shadowInfo.cutsHsv, cutsLiquid: shadowInfo.cutsLiquid,
+    cutsHsvClustered: shadowInfo.cutsHsvClustered, cutsLiquidClustered: shadowInfo.cutsLiquidClustered,
+    lnnRecallNonBurst: shadowInfo.lnnRecallNonBurst,
+    lnnRecallMatched: shadowInfo.lnnRecallMatched, lnnRecallTotal: shadowInfo.lnnRecallTotal,
+    lnnRecallBurstClusters: shadowInfo.lnnRecallBurstClusters,
+    clusterGapSec: shadowInfo.clusterGapSec, burstMinCuts: shadowInfo.burstMinCuts,
+    framesFrom: shadowInfo.framesFrom, scanCacheHit: shadowInfo.scanCacheHit,
+  } : null;
 
   // ---- 台词：显式文件 > 字幕轨 > ASR；三者都没有就静默跳过（绝不让分镜失败）
   const transcriptResult = await transcriptP;
@@ -1341,6 +1368,7 @@ export async function runStoryboard(opts) {
           requested: wantedScene || sceneAlgorithmLabel(normalizeSceneDetector('')),
           applied: sceneApplied,
           ...(sceneNote ? { note: sceneNote } : {}),
+          ...(sceneDiagnostics ? { diagnostics: sceneDiagnostics } : {}),
         },
       } : {}),
       ...(shadowInfo ? { shadow: shadowInfo } : {}),
@@ -1559,6 +1587,7 @@ export async function runStoryboard(opts) {
         requested: wantedScene || sceneAlgorithmLabel(normalizeSceneDetector('')),
         applied: sceneApplied,
         ...(sceneNote ? { note: sceneNote } : {}),
+        ...(sceneDiagnostics ? { diagnostics: sceneDiagnostics } : {}),
       },
     } : {}),
     // 阴影对照的那一行（`ok:false` 也照写：失败本身就是要看的东西）

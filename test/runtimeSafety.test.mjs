@@ -171,6 +171,6 @@ test('H-1: audio-only transcription receives the job signal and marks audio fail
   assert.equal(seen, ac.signal);
   assert.equal(job.failedStage, 'audio');
   const src = await readFile(new URL('../src/analyze.js', import.meta.url), 'utf8');
-  assert.equal((src.match(/cloudSecrets, signal, onLog/g) || []).length, 2, 'audio-only and video audio transcribe calls must forward signal');
+  assert.equal((src.match(/cloudSecrets, signal(?:, platformMeta)?, onLog/g) || []).length, 2, 'audio-only and video audio transcribe calls must forward signal');
   assert.match(src, /probeMedia\(ffmpeg, job\.input, \{ signal, timeoutMs: AUDIO_TIMEOUTS\.probeMs \}\)/);
 });

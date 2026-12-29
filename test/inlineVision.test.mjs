@@ -41,7 +41,7 @@ test('S3.5: storyboard implementations are vendored locally; runtime has no pack
   }
   const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   assert.equal(pkg.name, 'dsh-av-understand');
-  assert.equal(pkg.version, '0.15.1');
+  assert.equal(pkg.version, '0.18.2');
   assert.equal(Object.hasOwn(pkg.dependencies || {}, 'dsh-video-storyboard'), false);
 });
 

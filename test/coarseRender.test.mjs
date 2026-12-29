@@ -111,3 +111,56 @@ test('the last source frame clamps and stays within one source frame', async () 
   assert.deepEqual(r.frames.map((f) => f.frameAt), [9.967, 9.967]);
   for (const f of r.frames) assert.ok(Math.abs(f.frameAt - f.requestedAt) <= 1 / 30 + 1e-9);
 });
+
+test('0.17.0: embedded cover occupies sheet-1 cell 1 / frameNo 0; N=14/15/29/30 sheet counts and frame placement', async () => {
+  for (const [n, coverSheets, plainSheets] of [[14, 1, 1], [15, 2, 1], [29, 2, 2], [30, 3, 2]]) {
+    const cover = { buffer: Buffer.alloc(2_000_000) };
+    const kit = makeKit();
+    const r = await renderCoarsePoints({ job, points: pts(n), maxSheets: 4, config: {}, kit, cover });
+    assert.equal(r.sheetCount, coverSheets, `cover N=${n}`);
+    assert.equal(r.cellCount, n);
+    assert.equal(r.coverEmbedded, true);
+    assert.equal(r.frames.length, n, 'frames[] never includes the cover');
+    assert.deepEqual(r.frames.map((f) => f.frameNo), Array.from({ length: n }, (_, i) => i + 1));
+    assert.equal(r.frames[0].sheet, 1);
+    assert.equal(r.frames[0].cell, 2, 'first video frame is sheet-1 cell 2 (cover is cell 1)');
+    assert.equal(r.frames[Math.min(13, n - 1)].cell, 15, 'video frame 14 is sheet-1 cell 15');
+    assert.deepEqual(r.sheets[0].cells[0], { cell: 1, sheet: 1, frameNo: 0, source: 'cover', width: r.sheets[0].cellW, height: r.sheets[0].cellH });
+    assert.equal(r.sheets[0].filled, Math.min(14, n) + 1, 'filled includes the cover cell');
+    assert.equal(r.sheets[0].cells.filter((c) => c.source === 'cover').length, 1);
+    assert.equal(r.sheets.slice(1).every((sh) => sh.cells.every((c) => c.frameNo !== 0)), true);
+    if (n >= 15) {
+      assert.equal(r.frames[14].frameNo, 15);
+      assert.equal(r.frames[14].sheet, 2);
+      assert.equal(r.frames[14].cell, 1, 'N=15 frame 15 starts sheet 2');
+      assert.equal(r.sheets[1].cells[0].frameNo, 15);
+    }
+    assert.ok(r.frames.every((f) => f.cell + (f.sheet - 1) * 15 <= coverSheets * 15), 'no frame exceeds the generated sheets');
+    // N=14/15: no extraction of a cover slot; compose receives cover at slot 0 and burn index 0.
+    assert.equal(kit.calls.compose[0].frames[0].buffer, cover.buffer);
+    assert.equal(kit.calls.compose[0].rects[0].index, 0);
+    assert.equal(kit.calls.compose[0].rects[0].via, 'cover');
+  }
+  for (const [n, plainSheets] of [[14, 1], [15, 1], [29, 2], [30, 2]]) {
+    const r = await renderCoarsePoints({ job, points: pts(n), maxSheets: 4, config: {}, kit: makeKit() });
+    assert.equal(r.sheetCount, plainSheets, `no cover N=${n}`);
+    assert.equal(r.coverEmbedded, false);
+    assert.equal(r.sheets[0].cells[0].frameNo, 1);
+    assert.equal(r.sheets[0].cells[0].cell, 1);
+    assert.equal(r.sheets.every((sh) => sh.cells.every((c) => c.source !== 'cover')), true);
+  }
+});
+
+test('0.17.0: cover capacity conflict and undersized cover buffer fail loudly', async () => {
+  await assert.rejects(
+    () => renderCoarsePoints({ job, points: pts(15), maxSheets: 1, config: {}, kit: makeKit(), cover: { buffer: Buffer.alloc(2_000_000) } }),
+    /15 个采样点超过 1 张 × 15 格（预留 1 格平台封面） = 14 格视频采样容量/,
+  );
+  const ok = await renderCoarsePoints({ job, points: pts(14), maxSheets: 1, config: {}, kit: makeKit(), cover: { buffer: Buffer.alloc(2_000_000) } });
+  assert.equal(ok.sheetCount, 1);
+  assert.equal(ok.frames.length, 14);
+  await assert.rejects(
+    () => renderCoarsePoints({ job, points: pts(2), maxSheets: 1, config: {}, kit: makeKit(), cover: { buffer: Buffer.alloc(2) } }),
+    /平台封面缓冲不足/,
+  );
+});

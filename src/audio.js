@@ -34,6 +34,45 @@ export function effectiveAudioEngine(config = {}) {
   return AUDIO_ENGINES.includes(config.audioEngine) ? config.audioEngine : 'sensevoice';
 }
 
+/**
+ * 0.16.0 audio default at the av_analyze tool layer: local videos default ON; if cloud ASR is
+ * explicitly enabled, omitted audio means no transcription/upload (explicit audio:true still uploads).
+ * Explicit false always wins. JobManager and /parse keep their own explicit semantics.
+ */
+export function resolveAnalyzeAudio(audioArg, config = {}) {
+  if (audioArg === false) return false;
+  if (audioArg === true) return true;
+  return config?.cloudAsrEnabled !== true;
+}
+
+/** Platform-only optional fields for transcript views; empty arrays/strings are omitted, never invented. */
+export function platformTranscriptFields(platformMeta = {}) {
+  const out = {};
+  const chapters = Array.isArray(platformMeta?.chapters)
+    ? platformMeta.chapters.map((c) => String(c ?? '').trim()).filter(Boolean)
+    : [];
+  if (chapters.length) out.chapters = chapters;
+  const summary = typeof platformMeta?.summary === 'string' ? platformMeta.summary.trim() : '';
+  if (summary) out.summary = summary;
+  return out;
+}
+
+/** Clean model-reading transcript: sentences only {index,text} plus optional non-empty platform fields. */
+export function cleanTranscript(transcript, platformMeta = {}) {
+  return {
+    sentences: (Array.isArray(transcript?.sentences) ? transcript.sentences : [])
+      .map((s) => ({ index: s.index, text: String(s.text ?? '') })),
+    ...platformTranscriptFields(platformMeta),
+  };
+}
+
+/** Write the only audio/transcript.json artifact (model-readable clean copy); full record stays in memory/timeline. */
+export async function writeCleanTranscript(jobDir, transcript, platformMeta = {}) {
+  const clean = cleanTranscript(transcript, platformMeta);
+  await writeFile(join(jobDir, 'audio', 'transcript.json'), JSON.stringify(clean, null, 2), 'utf8');
+  return clean;
+}
+
 /** avu's own model data root: <plugin dir> (its models/ subfolder stores model dirs). */
 export const DEFAULT_AUDIO_DATA_ROOT = fileURLToPath(new URL('..', import.meta.url)).replace(/[\\/]$/, '');
 export function audioDataRoot(config = {}) {
@@ -86,9 +125,9 @@ export function normalizeTranscriptSegments(segments, durationSec) {
 
 /**
  * Decode and transcribe the first audio stream of `input`.
- * @returns {Promise<object>} transcript record (also written to audio/transcript.json)
+ * @returns {Promise<object>} full transcript record; audio/transcript.json receives the clean copy
  */
-export async function transcribeMedia({ input, jobDir, config = {}, audio, onLog, signal, cloudSecrets } = {}) {
+export async function transcribeMedia({ input, jobDir, config = {}, audio, onLog, signal, cloudSecrets, platformMeta = {} } = {}) {
   if (!audio?.engine) throw new Error('音频运行时未初始化：无法转写。');
   const started = performance.now();
   const timings = {};
@@ -202,9 +241,10 @@ export async function transcribeMedia({ input, jobDir, config = {}, audio, onLog
       transcriptFile: 'audio/transcript.json',
       timings,
     };
-    // S4.4.1 / 0.12.1: transcript.json is the only transcript artifact. It already carries the
-    // full text plus sentence-level timestamps, so no separate transcript.txt and no word tokens.
-    await writeFile(join(audioDir, 'transcript.json'), JSON.stringify(transcript, null, 2), 'utf8');
+    // 0.16.0: audio/transcript.json is the clean, model-readable copy (sentence index/text + optional
+    // platform chapters/summary). The full timestamped record is returned for timeline.transcript and
+    // is not written a second time; no transcript.txt and no word tokens.
+    await writeCleanTranscript(jobDir, transcript, platformMeta);
     log(`audio transcript ok: engine=${engineName} sentences=${sentences.length} total=${timings.totalMs}ms`);
     return transcript;
   } finally {

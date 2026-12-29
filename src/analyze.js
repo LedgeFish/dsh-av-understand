@@ -1,16 +1,17 @@
-// Coarse visual analysis: probe -> storyboard -> fixed frames (cover/first) -> timeline.json. No model calls.
-import { writeFile, mkdir, readFile } from 'node:fs/promises';
+// Coarse visual analysis: probe -> cover normalize -> storyboard -> sheets -> timeline.json. No model calls.
+import { writeFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { loadStoryboard, loadStoryboardKit, assertStoryboardKit } from './runtime.js';
 import { coarseSamplingForDuration } from './sampling.js';
 import { planCoarse } from './coarsePlan.js';
-import { renderCoarsePoints } from './coarseRender.js';
+import { renderCoarsePoints, coarseRenderGeometry } from './coarseRender.js';
 import { extractImage } from './fixed.js';
 import { buildCoarseImageManifest } from './present.js';
-import { transcribeMedia, effectiveAudioEngine, AUDIO_TIMEOUTS } from './audio.js';
+import { transcribeMedia, effectiveAudioEngine, AUDIO_TIMEOUTS, platformTranscriptFields } from './audio.js';
 import { probeMedia, resolveFfmpeg } from './stt/host/ffmpeg.js';
 import { visualModelPaths } from './visualModels.js';
+import { LONG_VIDEO_MIN_SEC, LONG_VIDEO_STOP_MS, LONG_VIDEO_WARNING } from './waitBudget.js';
 
 const round = (n, d = 3) => { const v = Number(n); return Number.isFinite(v) ? +v.toFixed(d) : 0; };
 
@@ -51,29 +52,45 @@ export function buildSource(job) {
   };
 }
 
-// S3.4 follow-up: coarse no longer extracts a separate fixed first frame. The first sampled
-// frame (frameNo 1) represents the opening picture; only the optional platform cover stays fixed.
-async function extractFixedCover(job, config, manager, log) {
+// 0.17.0: normalize the optional platform cover BEFORE sampling/planning. Success means the cover
+// was normalized to PNG AND converted to a raw cell buffer ready for sheet-1 cell 1 (frameNo 0);
+// only then does it reserve one cell (c=1). Missing/failed => c=0, old sampling path, no empty slot.
+// A later rendering failure must never change the already-decided sampling plan.
+export async function prepareCoarseCover(job, { config = {}, manager, log, kit, geometry, extractImageImpl = extractImage } = {}) {
   const ffmpegPath = config.ffmpegPath || process.env.FFMPEG_PATH || 'ffmpeg';
   const ffprobePath = config.ffprobePath || process.env.FFPROBE_PATH || 'ffprobe';
-  const frames = [];
   const errors = [];
-  const buffers = new Map();
-  const coverRel = job.sourceInfo?.cover?.file;
-  if (coverRel) {
+  const coverRel = job.sourceInfo?.cover?.file || null;
+  const writeLog = log || (async (j, m) => manager?.log?.(j, m));
+  if (!coverRel) return { ready: false, state: 'not_applicable', coverRel: null, buffer: null, width: 0, height: 0, errors, normalizedFile: null };
+  const normalizedFile = 'video/cover.png';
+  try {
+    if (!geometry || !(geometry.cellW > 0) || !(geometry.cellH > 0)) throw new Error('封面归一化失败：缺少拼图格尺寸');
     await mkdir(join(job.dir, 'video'), { recursive: true });
+    const outPath = join(job.dir, normalizedFile);
+    const info = await extractImageImpl({ input: join(job.dir, coverRel), outPath, ffmpegPath, ffprobePath });
+    let cell;
     try {
-      const info = await extractImage({ input: join(job.dir, coverRel), outPath: join(job.dir, 'video', 'cover.png'), ffmpegPath, ffprobePath });
-      frames.push({ id: 'fixed-cover', role: 'cover', index: 0, frameNo: 0, label: '平台封面（非视频帧）', frameAt: 0, timestamp: 0, isVideoFrame: false, image: 'video/cover.png', width: info.width, height: info.height, bytes: info.bytes });
-      buffers.set('cover', await readFile(join(job.dir, 'video', 'cover.png')));
-    } catch (e) { errors.push({ role: 'cover', message: String(e?.message ?? e).slice(0, 300) }); await log(job, `cover normalize failed: ${String(e?.message ?? e).slice(0, 200)}`); }
+      cell = await kit.frames.extractFrameWithFallback({
+        input: outPath, at: 0, dur: 0, cellW: geometry.cellW, cellH: geometry.cellH, pick: 'mid', ffmpegPath,
+      });
+    } catch (e) { throw new Error(`封面转拼图格失败：${String(e?.message ?? e).slice(0, 260)}`); }
+    if (!cell?.buffer || cell.buffer.length < geometry.cellW * geometry.cellH * 3) throw new Error('封面转拼图格失败：未得到完整 cellW×cellH 缓冲');
+    await writeLog(job, `cover normalized: ${coverRel} -> ${geometry.cellW}x${geometry.cellH}, embed sheet-1 cell-1 frameNo=0 (reserves 1 cell)`);
+    return { ready: true, state: 'ok', coverRel, buffer: cell.buffer, width: geometry.cellW, height: geometry.cellH, errors, normalizedFile, sourceWidth: info?.width ?? null, sourceHeight: info?.height ?? null, sourceBytes: info?.bytes ?? null };
+  } catch (e) {
+    const message = String(e?.message ?? e).slice(0, 300);
+    errors.push({ role: 'cover', message });
+    await writeLog(job, `cover normalize failed: ${message.slice(0, 200)}`);
+    return { ready: false, state: 'failed', coverRel, buffer: null, width: 0, height: 0, errors, normalizedFile: null };
   }
-  return { frames, buffers, errors, coverRel: coverRel || null };
 }
 
 /** S4.1 audio-only job: transcribe a local audio file; no coarse frames or sheets are produced. */
 export async function runAudioOnly(job, { config, manager, audioRuntime, media, cloudSecrets, signal, transcribe = transcribeMedia }) {
+  manager.clearLongVideoDeadline?.(job);
   job.mediaKind = 'audio';
+  job.mediaDuration = round(media.durationSeconds);
   await manager.log(job, `audio-only input: ${media.durationSeconds}s ${media.container}/${media.audioCodec}`);
   await manager.setStage(job, 'decoding');
   let transcript;
@@ -155,19 +172,28 @@ export async function runCoarse(job, { ctx, config, manager, audio: audioRuntime
     duration: round(probe.duration), width: Number(probe.width), height: Number(probe.height),
     fps: round(probe.fps, 2), rotation: Number(probe.rotation) || 0,
   };
+  job.mediaDuration = job.video.duration;
+  // 0.16.1: the provisional 600s stop deadline only applies to videos >20min. Once probe proves the
+  // duration is <=20min, clear it; for >20min it stays armed from execution start (hard stop).
+  if (Number(job.video.duration) <= LONG_VIDEO_MIN_SEC) manager.clearLongVideoDeadline?.(job);
   await manager.log(job, `probe ok: ${job.video.width}x${job.video.height} ${job.video.duration}s ${job.video.fps}fps`);
 
+  // 0.17.0: the cover is normalized BEFORE sampling; c=1 only after a successful normalization
+  // (cover.reservedCell). Missing/failed cover => c=0 and the exact old sampling path.
+  const kit = await loadStoryboardKit();
+  assertStoryboardKit(kit);
+  const geometry = coarseRenderGeometry({ job, config, kit });
+  const cover = await prepareCoarseCover(job, { config, manager, kit, geometry, log: (j, m) => manager.log(j, m) });
+  const coverReady = cover.ready === true;
   // S3.4 duration-tier budget table (min/max hard bounds), 3x5 grid capacity, shared floor sec.
-  const sampling = coarseSamplingForDuration(job.video.duration, config);
-  await manager.log(job, `coarse sampling: duration=${job.video.duration}s tier=${sampling.tier} minFrames=${sampling.minFrames} tierMaxFrames=${sampling.tierMaxFrames} maxFrames=${sampling.maxFrames} maxSheets=${sampling.maxSheets} capacity=${sampling.capacity} floorSec=${sampling.floorSec} integralSeconds=${sampling.integralSeconds}`);
+  const sampling = coarseSamplingForDuration(job.video.duration, config, { cover: coverReady ? 1 : 0 });
+  await manager.log(job, `coarse sampling: duration=${job.video.duration}s tier=${sampling.tier} minFrames=${sampling.minFrames} tierMaxFrames=${sampling.tierMaxFrames} maxFrames=${sampling.maxFrames} maxSheets=${sampling.maxSheets} cells=${sampling.cellCapacity} coverReserved=${sampling.coverReserved} capacity=${sampling.capacity} floorSec=${sampling.floorSec} integralSeconds=${sampling.integralSeconds}`);
   if (sampling.capacityConflict) {
-    throw new Error(`粗看配置冲突：maxSheets=${sampling.maxSheets} 只能容纳 ${sampling.capacity} 格（3×5=15 格/张），小于当前时长档 ${sampling.tier} 的最低帧数 minFrames=${sampling.minFrames}。请把 maxSheets 调到至少 ${sampling.minSheetsNeeded}（上限 4）；不会悄悄缩格或降低 min。`);
+    throw new Error(`粗看配置冲突：maxSheets=${sampling.maxSheets} 共 ${sampling.cellCapacity} 格（3×5=15 格/张），${sampling.coverReserved ? `平台封面占 1 格后视频采样容量为 ${sampling.capacity} 格` : `视频采样容量为 ${sampling.capacity} 格`}，小于当前时长档 ${sampling.tier} 的最低帧数 minFrames=${sampling.minFrames}。请把 maxSheets 调到至少 ${sampling.minSheetsNeeded}（上限 4）；不会悄悄丢采样、缩格或把封面移到额外第 16 格。`);
   }
 
   await manager.setStage(job, 'extracting');
   t = performance.now();
-  const kit = await loadStoryboardKit();
-  assertStoryboardKit(kit);
 
   // Cut detection: must be a real runStoryboard (not planOnly) because planOnly skips the
   // default lnn scene detector and falls back to hsv (different cuts). To keep this preflight
@@ -179,15 +205,21 @@ export async function runCoarse(job, { ctx, config, manager, audio: audioRuntime
   const visualPaths = visualModelPaths(config);
   let cutResult;
   try {
+    signal?.throwIfAborted?.();
     cutResult = await sb.runStoryboard({
       input: job.input, from: 0, transcript: 'off', ocr: false, audioStrip: false,
       integral: true, integralSeconds: sampling.integralSeconds,
       maxFrames: 1, maxSheets: 1,
       strategy: 'standard', budget: sampling.budget, maxCanvasSide: sampling.maxCanvasSide,
       liquidModel: visualPaths.lnn, trnnModel: visualPaths.trnn,
-      burn: 'index', pick: 'mid',
+      burn: 'index', pick: 'mid', signal,
+      lnnPolicy: config.lnnPolicy || 'ratio',
     });
-  } catch (e) { throw new Error(`粗看切点扫描失败：${e?.message ?? e}`); }
+  } catch (e) {
+    if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : e;
+    throw new Error(`粗看切点扫描失败：${e?.message ?? e}`);
+  }
+  signal?.throwIfAborted?.();
   const cuts = normalizeCuts(cutResult.cuts);
   const sceneInfo = cutResult?.sceneDetector ?? null;
   if (sceneInfo) await manager.log(job, `scene detector: requested=${sceneInfo.requested} applied=${sceneInfo.applied}${sceneInfo.note ? ` | ${sceneInfo.note}` : ''}`);
@@ -196,11 +228,16 @@ export async function runCoarse(job, { ctx, config, manager, audio: audioRuntime
   t = performance.now();
   let scan;
   try {
+    signal?.throwIfAborted?.();
     scan = await sb.scanShots({
       input: job.input, fps: job.video.fps, threshold: 'auto', start: 0, end: job.video.duration,
-      minGap: 0, scoreMode: 'mc', ...(config.ffmpegPath ? { ffmpegPath: config.ffmpegPath } : {}),
+      minGap: 0, scoreMode: 'mc', ...(config.ffmpegPath ? { ffmpegPath: config.ffmpegPath } : {}), signal,
     });
-  } catch (e) { throw new Error(`粗看活动扫描失败：${e?.message ?? e}`); }
+  } catch (e) {
+    if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : e;
+    throw new Error(`粗看活动扫描失败：${e?.message ?? e}`);
+  }
+  signal?.throwIfAborted?.();
   timings.storyboardMs = Math.round(t - started);
   const stats = Array.isArray(scan?.stats) ? scan.stats : [];
   if (stats.length === 0) throw new Error('粗看活动扫描未返回逐帧分数，无法计算积分锚点。');
@@ -221,11 +258,13 @@ export async function runCoarse(job, { ctx, config, manager, audio: audioRuntime
   });
   await manager.log(job, `coarse plan: frames=${plan.points.length} counts=${JSON.stringify(plan.counts)} floor=${JSON.stringify(plan.floor)} minSplit=${JSON.stringify(plan.minSplit)} anchorMerged=${plan.anchorMerged}`);
 
+  signal?.throwIfAborted?.();
   t = performance.now();
   const rendered = await renderCoarsePoints({
     job, points: plan.points, maxSheets: sampling.maxSheets,
     config: { budget: sampling.budget, maxCanvasSide: sampling.maxCanvasSide, ffmpegPath: config.ffmpegPath },
     kit,
+    cover: coverReady ? { buffer: cover.buffer, w: geometry.cellW, h: geometry.cellH } : null,
   });
   timings.renderMs = Math.round(performance.now() - t);
   const sheets = rendered.sheets;
@@ -240,21 +279,17 @@ export async function runCoarse(job, { ctx, config, manager, audio: audioRuntime
       sheet: sheet.sheet, file: rel, width: sheet.width, height: sheet.height,
       cellW: sheet.cellW, cellH: sheet.cellH, cellUniform: true,
       cols: sheet.cols, rows: sheet.rows, filled: sheet.filled, capacity: sampling.grid.cellsPerSheet,
-      cells: sheet.cells.map((c) => ({ cell: c.cell, width: c.width, height: c.height, frameNo: c.frameNo })),
+      cells: sheet.cells.map((c) => ({ cell: c.cell, width: c.width, height: c.height, frameNo: c.frameNo, ...(c.source === 'cover' ? { source: 'cover' } : {}) })),
     });
   }
 
-  // Only the optional platform cover stays as a fixed image (frameNo 0, not a video frame).
-  // No fixed/first.png is extracted or returned any more: sampled frame 1 covers the opening.
-  t = performance.now();
-  const fixed = await extractFixedCover(job, config, manager, (j, m) => manager.log(j, m));
-  timings.fixedMs = Math.round(performance.now() - t);
-  const fixedFrames = fixed.frames;
-  if (fixedFrames.length) await manager.log(job, `fixed cover ok: ${fixedFrames.map((f) => `${f.role}@${f.frameAt}s frameNo=${f.frameNo}`).join(', ')}`);
+  // 0.17.0: no separate cover image. If embedded, the cover is already in sheet-1 cell 1.
+  const fixedFrames = [];
+  timings.fixedMs = 0;
+  if (coverReady) await manager.log(job, 'cover embedded: sheet-1 cell-1 frameNo=0 (not a separate image)');
 
-  // Ordered return manifest: cover (if any) -> coarse sheets. imageIndex is 1-based return order.
+  // Ordered return manifest: sheets only; imageIndex is 1-based return order.
   const coarseImages = buildCoarseImageManifest(fixedFrames, sheetFiles);
-  for (const f of fixedFrames) f.imageIndex = coarseImages.find((i) => i.role === f.role)?.imageIndex;
   for (const s of sheetFiles) s.imageIndex = coarseImages.find((i) => i.role === 'sheet' && i.sheet === s.sheet)?.imageIndex;
 
   // Unified coarse frameNo (S3.4 follow-up): platform cover 0 (if any) -> samples 1..N, time-ordered, continuous across sheets.
@@ -273,9 +308,12 @@ export async function runCoarse(job, { ctx, config, manager, audio: audioRuntime
 
   timings.totalMs = Math.round(performance.now() - started);
   const now = new Date().toISOString();
-  const coverState = fixed.coverRel
-    ? (fixedFrames.some((f) => f.role === 'cover') ? 'ok' : 'failed')
+  const coverState = cover.coverRel
+    ? (coverReady ? 'ok' : 'failed')
     : (job.sourceInfo ? 'unavailable' : 'not_applicable');
+  const coverManifest = coverReady
+    ? { embedded: true, sheet: 1, cell: 1, frameNo: 0, file: cover.coverRel, normalizedFile: cover.normalizedFile, width: geometry.cellW, height: geometry.cellH }
+    : { embedded: false, state: cover.state, ...(cover.coverRel ? { file: cover.coverRel } : {}), ...(cover.errors.length ? { errors: cover.errors } : {}) };
   const timeline = {
     schemaVersion: 'avu.timeline.v2',
     jobId: job.id,
@@ -294,14 +332,16 @@ export async function runCoarse(job, { ctx, config, manager, audio: audioRuntime
       sampling: {
         tier: sampling.tier, durationSec: sampling.durationSec,
         minFrames: sampling.minFrames, tierMaxFrames: sampling.tierMaxFrames, maxFrames: sampling.maxFrames,
-        maxSheets: sampling.maxSheets, capacity: sampling.capacity,
+        maxSheets: sampling.maxSheets, capacity: sampling.capacity, cellCapacity: sampling.cellCapacity, coverReserved: sampling.coverReserved,
+        minSheetsNeeded: sampling.minSheetsNeeded,
         floorSec: sampling.floorSec, integralSeconds: sampling.integralSeconds,
         budget: sampling.budget, maxCanvasSide: sampling.maxCanvasSide,
         counts: plan.counts, anchorCount: plan.anchorCount, anchorMerged: plan.anchorMerged,
         floor: plan.floor, minSplit: plan.minSplit, fill: plan.fill,
       },
       floor: plan.floor,
-      fixed: { cover: coverState, errors: fixed.errors },
+      cover: coverManifest,
+      fixed: { cover: coverState, errors: cover.errors },
       cutCount: cuts.length,
       cuts,
       marks,
@@ -319,19 +359,39 @@ export async function runCoarse(job, { ctx, config, manager, audio: audioRuntime
     frames,
     deepViews: [],
   };
+  // 0.16.1: videos >20min carry an explicit warning and the 600s stop limit; if the deadline arrived
+  // during rendering, the already-rendered sheets are still finalized and audio is skipped.
+  if (Number(job.video.duration) > LONG_VIDEO_MIN_SEC) {
+    timeline.longVideo = {
+      over20min: true, stopLimitSec: Math.round(LONG_VIDEO_STOP_MS / 1000), warning: LONG_VIDEO_WARNING,
+      ...(signal?.aborted ? { stoppedAtTimeout: true, stoppedStage: job.stage } : {}),
+    };
+  }
   // S4.1: optional audio transcription for videos (av_analyze({audio:true})). A transcription
   // failure is reported inside timeline.transcript and never discards the completed coarse result.
   if (job.wantAudio) {
-    await manager.setStage(job, 'transcribing');
-    t = performance.now();
-    try {
-      const transcript = await transcribeMedia({ input: job.input, jobDir: job.dir, config, audio: audioRuntime, cloudSecrets, signal, onLog: (m) => manager.log(job, m) });
-      timeline.transcript = { ...transcript, requestedBy: 'av_analyze.audio=true' };
-    } catch (e) {
-      timeline.transcript = { status: 'failed', engine: effectiveAudioEngine(config), error: String(e?.message ?? e).slice(0, 500), ...(e?.code ? { code: e.code } : {}) };
-      await manager.log(job, `audio transcript FAILED (visual coarse result kept): ${timeline.transcript.error}`);
+    if (signal?.aborted) {
+      timeline.transcript = { status: 'failed', engine: effectiveAudioEngine(config), error: `长视频在停止时限到达后跳过音频转写；${String(LONG_VIDEO_WARNING).replace(/[。]+$/g, '')}。`, code: 'video_long_video_timeout' };
+      if (timeline.longVideo) { timeline.longVideo.stoppedAtTimeout = true; timeline.longVideo.stoppedStage = job.stage; }
+      timings.audioMs = 0;
+      await manager.log(job, 'audio skipped: long-video stop deadline reached; visual coarse result kept');
+    } else {
+      await manager.setStage(job, 'transcribing');
+      t = performance.now();
+      try {
+        // 0.16.0: platform chapters/summary (Douyin only, non-empty) are copied into the clean file
+        // and the full timeline record. Local/Bilibili jobs have neither and omit both fields.
+        const platformMeta = { chapters: timeline.source?.metadata?.chapters, summary: timeline.source?.metadata?.summary };
+        const transcript = await transcribeMedia({ input: job.input, jobDir: job.dir, config, audio: audioRuntime, cloudSecrets, signal, platformMeta, onLog: (m) => manager.log(job, m) });
+        timeline.transcript = { ...transcript, ...platformTranscriptFields(platformMeta), requestedBy: 'av_analyze.audio=true' };
+      } catch (e) {
+        // Failure writes no audio/transcript.json; full failure details stay in timeline.transcript.
+        timeline.transcript = { status: 'failed', engine: effectiveAudioEngine(config), error: String(e?.message ?? e).slice(0, 500), ...(e?.code ? { code: e.code } : {}) };
+        if (signal?.aborted && timeline.longVideo) { timeline.longVideo.stoppedAtTimeout = true; timeline.longVideo.stoppedStage = job.stage; }
+        await manager.log(job, `audio transcript FAILED (visual coarse result kept): ${timeline.transcript.error}`);
+      }
+      timings.audioMs = Math.round(performance.now() - t);
     }
-    timings.audioMs = Math.round(performance.now() - t);
     timeline.updatedAt = new Date().toISOString();
   }
 

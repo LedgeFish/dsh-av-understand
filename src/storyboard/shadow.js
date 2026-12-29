@@ -194,12 +194,38 @@ export const LIQUID_MIN_RATIO = 0.4;
  * @param {{ok?:boolean, cutsHsv?:number, cutsLiquid?:number, error?:string|null}} o
  * @returns {{accept:boolean, reason:string|null}}
  */
+export const LNN_POLICIES = Object.freeze(['ratio', 'off', 'force']);
+export const DEFAULT_LNN_POLICY = 'ratio';
+
+/** unknown/empty => default ratio (the 0.4 gate, unchanged). */
+export function normalizeLnnPolicy(value) {
+  const v = String(value ?? '').trim().toLowerCase();
+  return LNN_POLICIES.includes(v) ? v : DEFAULT_LNN_POLICY;
+}
+
+/**
+ * @param {{ok?:boolean, cutsHsv?:number, cutsLiquid?:number, error?:string|null, policy?:string}} o
+ * 0.17.0 adds an EXPLICIT opt-in policy; the default ('ratio') is the historical 0.4 gate unchanged:
+ *   ratio   accept only when cutsLiquid >= cutsHsv * LIQUID_MIN_RATIO (0.4)
+ *   off     never take over (callers also skip running the model)
+ *   force   explicit opt-in: any non-zero LNN cuts take over even below 0.4; returns a warning
+ * Only force bypasses the gate, and it is never selected by default.
+ */
 export function liquidDecision({
-  ok = true, cutsHsv = 0, cutsLiquid = 0, error = null,
+  ok = true, cutsHsv = 0, cutsLiquid = 0, error = null, policy = DEFAULT_LNN_POLICY,
 } = {}) {
   if (!ok) return { accept: false, reason: `模型没跑成：${error ?? '未知原因'}` };
+  const p = normalizeLnnPolicy(policy);
+  if (p === 'off') return { accept: false, reason: 'lnnPolicy=off：显式禁用 LNN 接管，使用 HSV' };
   if (cutsLiquid === 0 && cutsHsv === 0) return { accept: false, reason: '两边都没出点，没必要换' };
   if (cutsLiquid === 0) return { accept: false, reason: `模型 0 刀（hsv 有 ${cutsHsv} 刀），这类素材它不认` };
+  if (p === 'force') {
+    return {
+      accept: true,
+      reason: null,
+      warning: `lnnPolicy=force：已显式跳过 ${Math.round(LIQUID_MIN_RATIO * 100)}% 兜底（模型 ${cutsLiquid} 刀 / hsv ${cutsHsv} 刀）；可能漏切，仅在已确认素材时使用`,
+    };
+  }
   if (cutsHsv > 0 && cutsLiquid < cutsHsv * LIQUID_MIN_RATIO) {
     return {
       accept: false,
@@ -298,6 +324,64 @@ function lowerBound(arr, v) {
  * @returns {{agreed:number, divergent:number, divergenceRate:number,
  *            onlyHsv:number[], onlyLiquid:number[], cutsHsv:number, cutsLiquid:number}}
  */
+/** 0.17.0 diagnostics: adjacent cut intervals <= 0.5s form one event cluster (frame-rounded). */
+export const CUT_CLUSTER_GAP_SEC = 0.5;
+/** A cluster with at least this many cuts is a dense "burst" for the non-burst recall diagnostic. */
+export const CLUSTER_BURST_MIN_CUTS = 4;
+
+/**
+ * Cluster cut times: sort, round each to the nearest source frame, then merge adjacent gaps <= gapSec.
+ * Same <=0.5s convention as the P0 108-cluster statistic for the 495s sample.
+ * @param {number[]} cuts seconds
+ * @returns {Array<{at:number,start:number,end:number,count:number,cuts:number[]}>}
+ */
+export function clusterCuts(cuts, { fps = 25, gapSec = CUT_CLUSTER_GAP_SEC } = {}) {
+  const f = Number(fps) > 0 ? Number(fps) : 25;
+  const arr = toSortedNums(cuts).map((t) => Math.round(t * f) / f).sort((a, b) => a - b);
+  const out = [];
+  for (const t of arr) {
+    const cur = out[out.length - 1];
+    if (cur && t - cur.end <= gapSec + 1e-9) {
+      cur.end = t; cur.count += 1; cur.cuts.push(t); cur.at = (cur.start + cur.end) / 2;
+    } else {
+      out.push({ at: t, start: t, end: t, count: 1, cuts: [t] });
+    }
+  }
+  return out;
+}
+
+/**
+ * Recall of LNN on HSV cuts that belong to NON-dense clusters (cluster size < burstMinCuts; each HSV
+ * cut rounded to its source frame). A cluster counts as hit when any LNN cut matches any cut in it
+ * within tolFrames. This is a diagnostic only and never changes the 0.4 decision.
+ * @returns {{recall:number|null,matched:number,total:number,burstClusters:number,nonBurstClusters:number,burstMinCuts:number,gapSec:number,fps:number}}
+ */
+export function lnnRecallNonBurst(cutsHsv, cutsLiquid, {
+  fps = 25, tolFrames = TOL_FRAMES, gapSec = CUT_CLUSTER_GAP_SEC, burstMinCuts = CLUSTER_BURST_MIN_CUTS,
+} = {}) {
+  const f = Number(fps) > 0 ? Number(fps) : 25;
+  const tol = tolFrames / f;
+  const B = toSortedNums(cutsLiquid);
+  const clusters = clusterCuts(cutsHsv, { fps: f, gapSec });
+  const nonBurst = clusters.filter((c) => c.count < burstMinCuts);
+  let matched = 0;
+  for (const c of nonBurst) {
+    if (c.cuts.some((t) => {
+      let lo = 0; let hi = B.length;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (B[mid] < t - tol) lo = mid + 1; else hi = mid; }
+      return lo < B.length && B[lo] <= t + tol;
+    })) matched += 1;
+  }
+  const total = nonBurst.length;
+  return {
+    recall: total > 0 ? +(matched / total).toFixed(3) : null,
+    matched, total,
+    burstClusters: clusters.length - total,
+    nonBurstClusters: total,
+    burstMinCuts, gapSec, fps: f,
+  };
+}
+
 export function compareCuts(cutsHsv, cutsLiquid, { fps = 25, tolFrames = TOL_FRAMES } = {}) {
   const A = toSortedNums(cutsHsv);
   const B = toSortedNums(cutsLiquid);
@@ -711,6 +795,8 @@ export async function shadowPass(o) {
     signal, writeLog = true,
     /** `openFrameTap()` 的返回值：扫描已经顺便把帧喂好了，这一遍不再解码。 */
     tap = null,
+    /** scanShots 的缓存命中标记（0.17.0 诊断；不影响推理）。 */
+    scanCached = null,
     /** 与扫描同一档硬件解码（只在"自己解码"那条路上生效）。 */
     hwaccel = null,
   } = o;
@@ -763,6 +849,9 @@ export async function shadowPass(o) {
     const hsvRel = hsvTimes.map((t) => +(t - rel).toFixed(3));
 
     const cmp = compareCuts(hsvRel, r.predCuts, { fps, tolFrames: TOL_FRAMES });
+    const hsvClusterCount = clusterCuts(hsvRel, { fps }).length;
+    const liquidClusterCount = clusterCuts(r.predCuts, { fps }).length;
+    const recallStats = lnnRecallNonBurst(hsvRel, r.predCuts, { fps });
     const record = {
       ...base,
       frames: frames ?? r.sampled,
@@ -787,6 +876,16 @@ export async function shadowPass(o) {
       msFeature: Math.max(0, r.msPass - r.msForward),
       msForward: r.msForward,
       framesFrom: r.framesFrom,
+      // 0.17.0 diagnostics. cutsHsv/cutsLiquid stay the raw counts used by the 0.4 gate.
+      cutsHsvClustered: hsvClusterCount,
+      cutsLiquidClustered: liquidClusterCount,
+      lnnRecallNonBurst: recallStats.recall,
+      lnnRecallMatched: recallStats.matched,
+      lnnRecallTotal: recallStats.total,
+      lnnRecallBurstClusters: recallStats.burstClusters,
+      clusterGapSec: CUT_CLUSTER_GAP_SEC,
+      burstMinCuts: CLUSTER_BURST_MIN_CUTS,
+      scanCacheHit: scanCached === true ? true : (scanCached === false ? false : null),
       ...(r.truncated ? { truncated: true } : {}),
       ok: true,
     };

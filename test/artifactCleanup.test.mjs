@@ -264,7 +264,7 @@ test('T3 route: GET/PUT config exposes cleanup settings as live values and savin
     getConfig: () => readConfig(state.raw),
     manager: { jobs: new Map() },
     audioRuntime: { engine: { status: () => ({ state: 'ready', busy: false }) } },
-    version: '0.15.1', log: () => {},
+    version: '0.18.2', log: () => {},
     onConfigSaved: (keys, config) => { calls.push({ keys: [...keys], config }); },
   });
   assert.equal(typeof api?.isDownloading, 'function'); assert.equal(api.isDownloading(), false);

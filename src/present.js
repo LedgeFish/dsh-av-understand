@@ -1,16 +1,10 @@
 // Pure presentation helpers for av_* tool results: ordered image manifest and text mappings.
 import { join } from 'node:path';
 
-/** Ordered images returned to the calling model: cover (if any) -> first -> coarse sheets. */
-export function buildCoarseImageManifest(fixedFrames, sheetFiles) {
+/** 0.17.0: new tasks return only coarse sheets. A platform cover is embedded in sheet-1 cell 1
+ * (frameNo 0) and never appears as a separate image; legacy v2 timelines are read by coarseImagesOf. */
+export function buildCoarseImageManifest(_fixedFrames, sheetFiles) {
   const images = [];
-  for (const f of fixedFrames || []) {
-    images.push({
-      imageIndex: images.length + 1, role: f.role, file: f.image, label: f.label,
-      isVideoFrame: f.isVideoFrame === true, frameAt: f.frameAt,
-      width: f.width, height: f.height,
-    });
-  }
   for (const s of sheetFiles || []) {
     images.push({
       imageIndex: images.length + 1, role: 'sheet', file: s.file, sheet: s.sheet,
@@ -42,16 +36,18 @@ function detailPointer(job) {
 
 /**
  * Model-facing coarse result (0.13.0): only what the model needs to look at the video.
- * Images are returned as attachment blocks separately; this text carries the image count, necessary
- * warnings, the audio lines (when transcription was requested), and a pointer to timeline.json for
- * any detailed data. Shot lists, budgets, frameNo tables, hot-comment status etc. stay in the artifact.
+ * Images are returned as attachment blocks separately; this text carries the ACTUAL image count of
+ * this response (delivery.returnedImages), necessary warnings, the clean transcript pointer, and a
+ * pointer to timeline.json for detailed data. When a repeat query returns no images, it must not
+ * claim that N images were returned; the delivery note is preserved separately.
  */
-export function coarseText(job, pending = false) {
+export function coarseText(job, pending = false, delivery = null) {
   if (job.status === 'failed') {
     const what = job.mediaKind === 'audio' ? '音频转写' : '粗看';
     return [
       `${what}失败：jobId=${job.id}，失败阶段=${job.failedStage || job.stage}，错误类型=${job.failureCode || '未分类'}，原因=${job.reason || '未知'}${job.retryable ? '（可重试）' : ''}`,
       ...(job.hint ? [`建议：${job.hint}`] : []),
+      ...(job.longVideoStop ? [`${job.longVideoStop.knownLong ? '警告（长视频）' : '警告（停止时限）'}：${job.longVideoStop.warning}（已在 ${Math.round((job.longVideoStop.limitMs || 600000) / 1000)} 秒停止时限停止，阶段：${job.longVideoStop.stage || job.failedStage || job.stage || 'unknown'}）`] : []),
       `产物目录：${job.dir}`,
     ].join('\n');
   }
@@ -66,27 +62,42 @@ export function coarseText(job, pending = false) {
   const images = coarseImagesOf(tl);
   const sheets = images.filter((i) => i.role === 'sheet').length;
   const hasCover = images.some((i) => i.role === 'cover');
+  const coverEmbedded = tl.coarse?.cover?.embedded === true;
   const lines = [`粗看完成：jobId=${job.id}`];
   if (images.length) {
-    lines.push(`视频拼图：返回 ${images.length} 张图片（${sheets} 张粗看拼图${hasCover ? ' + 1 张平台封面（非视频帧）' : ''}，按图片顺序）。`);
+    const returned = delivery && Number.isFinite(Number(delivery.returnedImages)) ? Number(delivery.returnedImages) : images.length;
+    if (returned === images.length) {
+      lines.push(`视频拼图：返回 ${images.length} 张图片（${sheets} 张粗看拼图${hasCover ? ' + 1 张平台封面（非视频帧）' : ''}，按图片顺序）。`);
+    } else if (returned === 0) {
+      lines.push('视频拼图：本次未附图（完整图片清单/图号映射见 timeline.json）。');
+    } else {
+      lines.push(`视频拼图：本次附图 ${returned}/${images.length} 张（未附图部分见说明；完整图片清单见 timeline.json）。`);
+    }
+    if (delivery?.note) lines.push(String(delivery.note));
   }
+  if (coverEmbedded) lines.push('平台封面（非视频帧）已拼在 sheet-1 第 1 格（编号 0），不单独返回；视频采样帧从编号 1 开始。');
   if (tl.sceneDetector?.note) lines.push(`警告（场景检测）：${tl.sceneDetector.note}`);
-  if (tl.transcript) lines.push(...transcriptLines(tl.transcript));
+  if (tl.longVideo?.warning) lines.push(`警告（长视频）：${tl.longVideo.warning}${tl.longVideo.stoppedAtTimeout ? '（已在停止时限到达时停止后续阶段；已生成的粗看结果保留）' : ''}`);
+  if (tl.transcript) lines.push(...transcriptNotice(job, tl.transcript));
   lines.push(detailPointer(job));
   lines.push('需要更仔细看某段画面时，再调用 av_inspect({jobId, ...})。');
   return lines.join('\n');
 }
 
-/** S4.1 audio: sentence-level transcript lines for tool text (no captions/answers are generated). */
-export function transcriptLines(t) {
-  if (!t || t.status === 'failed') {
-    return [`警告（音频转写）：失败（engine=${t?.engine || '?'}）：${t?.error || '未知原因'}。粗看画面不受影响；可去掉 audio:true 或修复后重试。`];
+/** 0.16.0: no timestamped dialogue injection. Success only points at the clean transcript file. */
+export function transcriptNotice(job, t) {
+  if (!t) return [];
+  if (t.status === 'failed') {
+    if (t.code === 'video_long_video_timeout') {
+      return ['警告（音频转写）：长视频在停止时限到达后未转写，未写清洁 transcript；已生成的粗看画面保留。'];
+    }
+    const error = String(t.error || '未知原因').replace(/[。]+$/g, '');
+    return [`警告（音频转写）：失败（engine=${t.engine || '?'}）：${error}。粗看画面不受影响；可在模型管理检查引擎/模型，或显式传 audio:false 跳过音频。`];
   }
   const sentences = Array.isArray(t.sentences) ? t.sentences : [];
-  const lines = [`音频台词（句级时间，秒；共 ${t.sentenceCount ?? sentences.length} 句）：`];
-  for (const s of sentences) lines.push(`- #${s.index} | ${Number(s.start).toFixed(3)}-${Number(s.end).toFixed(3)}s | ${s.text}`);
-  if (sentences.length === 0 && t.text) lines.push(String(t.text));
-  return lines;
+  const count = t.sentenceCount ?? sentences.length;
+  const file = join(job?.dir || '.', 'audio', 'transcript.json');
+  return [`台词：共 ${count} 句，见 ${file}（仅 index/text；平台 chapters/summary 若有也在此文件）。`];
 }
 
 /** S4.1 audio-only result text (no pictures, no coarse timeline). */
@@ -94,7 +105,7 @@ export function audioText(job, tl) {
   const t = tl.transcript || {};
   const lines = [
     `音频转写完成：jobId=${job.id}`,
-    ...transcriptLines(t),
+    ...transcriptNotice(job, t),
     '本任务没有画面，不能调用 av_inspect。',
     detailPointer(job),
   ];

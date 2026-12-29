@@ -2,18 +2,18 @@
 
 `dsh-av-understand` 是 DSH 的全局 Host 插件，在任意会话中提供三个工具。0.4.0 起插件**只做确定性的取源、抽帧、切镜、拼图与落盘，不调用视觉模型**；描述、是否精看、看哪里、回答都由调用模型直接观看返回图片后自行完成。S4.1（0.9.0）起额外内聚了本地音频转写（Paraformer / SenseVoice small·int8 + Silero VAD），只返回文本与句级时间戳，同样不调用生成模型。
 
-> 当前版本：**0.15.1**（2026-12-27 交接前阻断修复 H-1/H-2/M-1/L-1；0.15.0 的 T4 发布候选已被取代）。S4.4（0.12.0）起视觉切点权重 LNN/TRNN 不再随包分发，改由侧栏模型管理按需下载（固定 URL + sha256），缺 LNN 时粗看回退 HSV 并提示。0.12.1 起转写只保留句级时间与一份 `audio/transcript.json`；**0.13.0 起工具对模型只返回图片块、音频台词、必要警告和产物 `timeline.json` 路径提示**，详细时间轴不再直接返回。
+> 当前版本：**0.18.2**（P4 R1 修复版：首页 `/parse` 提交成功后自动刷新日志栏、active 自动出现并启动 2 秒轮询；补齐有状态交互 smoke。其余同 0.18.1/0.18.0 P4 首页解析日志栏/独立台账/路由/清空。保留 0.17.0 封面入格/LNN 策略诊断、0.16.1 长视频停止与 P1；P3 暂缓）。0.15.1 的阻断修复（H-1/H-2/M-1/L-1）保留；0.15.0 的 T4 发布候选早已被取代。S4.4（0.12.0）起视觉切点权重按需下载；0.12.1 起只保留句级时间与一份 `audio/transcript.json`；**0.13.0 起模型侧只返回图片块和必要提示；0.16.0 起台词改为清洁文件指针（不再注入时间戳），完整时间轴只在 `timeline.json`**。
 
-- **av_analyze**：提交本地视频路径、本地纯音频文件（mp3/wav/m4a 等，S4.1 起），或抖音/B站视频链接（也可直接粘贴包含链接的分享文案）。插件内部完成链接识别、取源、下载校验、探针、抽帧、切镜、拼图与可选平台封面，**0.13.0 起只返回精简结果给模型**：`{jobId,status,stage,artifactDir,text,images}`；`images` 是**按“平台封面 cover（若有）→ 粗看拼图 sheet-1…”严格排序的图片**（0.7.1 起不单独返回固定首帧）；`text` 只含图片数量、必要警告、音频台词（若请求）与 `timeline.json` 路径提示（详见 0.13.0 节）。完整粗看时间轴在 `<artifactDir>/timeline.json`，不再直接返回。视频可传 `audio:true`，台词在粗看后追加；纯音频文件自动只做转写（状态 `audio_ready`、无图片/无 coarse）。超过等待上限时返回当前阶段，任务继续在后台执行。
-- **av_status**：续查任务阶段；完成时返回与 `av_analyze` 相同的精简结果（不重复附图；`text` 中提示 `timeline.json` 路径）；失败时给出失败阶段、错误分类（`failureCode`）、`retryable`/`hint` 与原因。完整时间轴在产物 `timeline.json`。
+- **av_analyze**：提交本地视频/纯音频路径、抖音/B站链接或分享文案。插件完成取源/探针/抽帧/切镜/拼图/可选封面与音频转写。**0.17.0 起**平台封面成功归一化后并入 sheet-1 cell 1（frameNo 0），不再作为单独图片返回，`images` 只含 sheet。**0.16.0 起**：默认按视频时长动态等待（auto；超预算返回 pending、任务继续；`waitMode=fixed` 才用 `waitMs`）；本地视频默认 `audio:true`、显式 `audio:false` 跳过，云端 ASR 已启用时视频/链接未显式 `audio:true` 不转写/不上传（纯音频始终转写并使用当前引擎）；返回 `{jobId,status,stage,artifactDir,text,images}`，`images` 按 sheet-1… 顺序（0.17.0 起；旧 artifact 的独立封面只读兼容）；`text` 只给图片数、警告、`audio/transcript.json` 清洁文件指针与 `timeline.json` 路径，**不再逐句注入带时间的台词**。
+- **av_status**：续查并可继续等待：省略 `waitMs` 按设置（默认 auto 动态；fixed 用 `waitMs`），可传 `waitMs` 0–840000 临时覆盖，0=立即；等待响应 `exec.signal`，超预算返回 pending（含 jobId），不取消后台任务。完成时返回与 `av_analyze` 相同的精简结果；图片只在该任务首次成功回传时附带，不重复附图；失败给 `failedStage`/`failureCode`/`retryable`/`hint`。完整时间轴/完整 `timeline.transcript` 在产物 `timeline.json`。
 - **av_inspect**：模型点名一个时间段（`from`/`to` 秒）或一组精确时刻（`times` 秒数组）和问题（必填）；默认 `mode='adaptive'` 按画面变化自适应（静态约 2s 一帧、动作区加密、尖峰必取），也可 `mode:'uniform'` 回滚旧固定等间隔档；**0.13.0 起只返回精简结果**（`{jobId,status,stage,artifactDir,text,images}`：本次放大拼图 + 简短提示），完整的 `deepView`（frames/sampling/activity/图号格号映射等）追加到产物 `timeline.json` 的 `deepViews[]`，不覆盖粗看。插件不生成 answer；问题只作为关注点记录。纯音频任务（`audio_ready`）没有画面，`av_inspect` 会明确拒绝并提示看 `timeline.json` 的 `transcript` / 台词。
 
-每次提交的下载原视频、拼图、时间轴、日志都保存在 `<outputRoot>/<名称>_<时间戳>/` 下，方便回看。**0.11.0 起 `outputRoot` 默认是插件目录下的 `results/`**；任务目录内 `video/` 直接放 `sheet-N.png` 与 `inspect-N.png` 拼图（及链接任务的 `cover.png`），`audio/` 放唯一转写产物 `transcript.json`（`text` 全文 + 句级 `sentences[]`；0.12.1 起不再写 `transcript.txt`），根目录直接放 `run.log`、`job.json`、`timeline.json`。旧版产物位置（`sheets/`、`inspect/deep-XXX/`、`logs/`、`fixed/`、根目录 `transcript.*`）不再由新任务创建。
+每次提交的下载原视频、拼图、时间轴、日志都保存在 `<outputRoot>/<名称>_<时间戳>/` 下，方便回看。**0.11.0 起 `outputRoot` 默认是插件目录下的 `results/`**；任务目录内 `video/` 直接放 `sheet-N.png` 与 `inspect-N.png` 拼图（及链接任务的 `cover.png`，0.17.0 起为已入格中间图，不再单独返回），`audio/` 放唯一转写产物 `transcript.json`（0.16.0 起为清洁副本：`sentences[].index/text` + 可选平台 chapters/summary；完整句级时间/引擎/耗时在 `timeline.transcript`；0.12.1 起不再写 `transcript.txt`），根目录直接放 `run.log`、`job.json`、`timeline.json`。旧版产物位置（`sheets/`、`inspect/deep-XXX/`、`logs/`、`fixed/`、根目录 `transcript.*`）不再由新任务创建。
 
 ## 图片顺序与时间映射（0.4.0）
 
-- `coarse.images[]` 是权威顺序表：`imageIndex` 从 1 开始，等于本次返回 `images` 数组的位置。`role` 为 `cover` / `sheet`（0.7.1 起无 `first`，旧 timeline 仍可能有）。
-- 链接任务：`cover`（平台封面，`isVideoFrame:false`，仅排在时间轴最前，**不是视频 0s 画面**）→ `sheet-1…`。本地视频没有平台封面，从 `sheet-1` 开始。0.7.1 起不再单独抽取/返回 fixed 首帧（不写 `fixed/first.png`，本地任务 `fixedFrames=[]`、不建 `fixed/`）；片头画面由编号 1 的抽样帧代表（frameAt 以时间轴为准，未必恰为 0s）。封面下载失败不阻断任务，`coarse.fixed.cover='unavailable'`，此时图片序号顺延，文本与 `coarse.images[]` 仍一致。
+- `coarse.images[]` 是权威顺序表：`imageIndex` 从 1 开始，等于本次返回 `images` 数组的位置。新任务（0.17.0 起）`role` 只有 `sheet`；旧 timeline 仍可能有独立 `cover`/`first`（只读兼容，不迁移/不改写）。
+- 0.17.0：平台封面归一化成功 → 并入 `sheet-1 cell 1 / frameNo 0`（烧编号 0，不占 `shots[]/frames[]` 的视频语义），`coarse.images` 只含 sheet；本地/无封面或封面失败 → c=0，完全沿用旧公式。旧版本单独 cover → sheet 的排序仅用于旧 timeline 读取。0.7.1 起不单独抽取视频首帧；片头画面由编号 1 的抽样帧代表（frameAt 以时间轴为准，未必恰为 0s）。
 - 这些映射（`coarse.images[]`、`shots[]`、`frames[]`、统一编号等）保存在 `timeline.json` 中；**0.13.0 起模型文本不再逐条列出镜头/帧/预算/帧号表**，只返回图片块与必要提示。`shots[].sheet` + `shots[].cell`（或 `frames[]`）对应拼图上的实际格子；图号不是格号，粗看统一编号 `frameNo`（0.7.1：封面 0（如有）/ 抽样 1..N 跨张连续）也不占 imageIndex 的位。
 - `av_status` 不重复附图但保留同一套映射；`av_inspect` 的 `deepViews[].images[]` 同样以 1 起的 `imageIndex` 标识本次返回的放大拼图，`frames[]` 带 `sheet`、`cell`、起止秒与 `frameAt`。
 - 0.4.0 起 `fixedFrames[]`、`shots[]` 不再有 `description` / `descriptionStatus`，`coarse` 不再有 `description`，`deepViews[]` 不再有 `answer` / `model` / `status`；`schemaVersion` 升为 `avu.timeline.v2`，没有 `describing` 阶段。
@@ -22,11 +22,11 @@
 
 - **只看粗看**：`av_inspect` 的 adaptive 2s 静态底网、uniform、times 都不变（编号语义也不变）。
 - **时长 min–max 档表**：≤30s 10–30、30s<d≤3min 15–40、3min<d≤10min 24–40、10min<d≤20min 35–50、>20min 40–60。min 是硬底线、max 是硬顶（替换 0.6.0 按时长递减的 maxFrames/factor 机制）。
-- **固定 3×5 网格**（avu 自有 `src/coarseRender.js`）：3 列×5 行=15 格/张、同格同尺寸（16:9 默认 798×737，单格 265×146）、所有张同骨架；最后一张不足 15 格是灰色无编号占位条。`maxSheets` 默认 4（1–4）→ 容量 60；有效 maxFrames = min(档表 max, maxSheets×15)；容量 < 该档 minFrames 时在扫描前明确报错。
+- **固定 3×5 网格**（avu 自有 `src/coarseRender.js`）：3 列×5 行=15 格/张、同格同尺寸（16:9 默认约 1302×1221，单格约 433×243 随预算）、所有张同骨架；最后一张不足 15 格是灰色无编号占位条。`maxSheets` 默认 4（1–4）→ 总格 60。0.17.0 起封面归一化判定先于采样：c=1 时可用视频容量 `capacity=maxSheets×15−1`（默认 59）、`sheetCount=ceil((N+1)/15)`、`minSheetsNeeded=ceil((minFrames+1)/15)`、冲突 `capacity<minFrames` 在采样前报错；无封面 c=0 沿用旧公式。N=14/15/29/30 的 sheet 数（有/无封面）=1/1、2/1、2/2、3/2。
 - **锚点** = 真切点（runStoryboard lnn 链路；不能用 planOnly，会改成 hsv 切点；S4.4 起 LNN 权重未下载时整条 lnn 链路回退 HSV 并记录 `timeline.sceneDetector.note`）+ 积分点（同一次 mc scan 的 `integralMarks`）+ 0/片尾；每段先一个中点（`source:'anchor'`）。`integralSeconds` 全档统一 6，不再拉长。
 - **floor**（`coarseFloorSec` 默认 5，2–30，0=关）：每个原始锚点段 >该值 → 对半分，两半中点各取一帧（原中点替换，净 +1，`source:'floor'`），不递归，段长从长到短优先，受 maxFrames 硬顶（舍弃记 skipped）。之后仍 <minFrames 时继续拆当前最长单位（`source:'min'`）。min 之上的剩余名额才做高分补位（`source:'fill'`，`score ≥ result.threshold` × mc 刻度，间距 ≥1/源fps）。锚点超 max 时按 storyboard 同款合并最短邻段（`anchorMerged`）。
-- **统一编号 frameNo（仅粗看；0.7.1 起）**：平台封面（如有）=0 → 粗看抽样帧=1..N（按时间跨 sheet 连续不重置）；拼图左上角烧录的数字=frameNo（不是格号）；`shots[]/frames[]` 带 frameNo；`fixedFrames[]` 只有可选 cover（frameNo 0）。`coarse.numbering='cover0-sampled1'`。保留 `sheet`、`cell`（每张 1..15）、`imageIndex`（images 顺序）。文本每条 shot：`编号 N | 图 M 格 K | start-end s | frameAt | WxH | source`。**0.7.1 起无 fixed 首帧**（不写 fixed/first.png；本地 fixedFrames=[]）。0.7.0 的旧 timeline 无 numbering 标记（抽样 2..N）按旧口径显示。
-- **`coarse.sampling`**：`tier,durationSec,minFrames,tierMaxFrames,maxFrames,maxSheets,capacity,floorSec,integralSeconds,budget,maxCanvasSide,counts{anchor,floor,min,fill},anchorCount,anchorMerged,floor{sec,enabled,longSegments,added,skipped},minSplit{target,added,reached},fill{added,threshold}`；另有 `coarse.floor`、`coarse.marks[]`、`coarse.threshold`、`coarse.layout={kind:'avu-grid',cols:3,rows:5,cellsPerSheet:15}`；旧 `factor` 已移除，`coarse.strategy` 不再写。`coarse.sheets[]` 每项加 `cols,rows,filled,capacity,cells[].frameNo`。
+- **统一编号 frameNo（仅粗看；0.7.1 起）**：平台封面（如有）=0 → 粗看抽样帧=1..N（按时间跨 sheet 连续不重置）；拼图左上角烧录的数字=frameNo（不是格号）；`shots[]/frames[]` 带 frameNo 且仍只统计 N 个视频采样。0.17.0 起 cover 占 sheet-1 cell 1（`source:"cover"`）；新任务 `fixedFrames=[]`（旧 timeline 可能仍有独立 cover）。`coarse.numbering='cover0-sampled1'`。保留 `sheet`、`cell`（每张 1..15）、`imageIndex`（images 顺序）。文本每条 shot：`编号 N | 图 M 格 K | start-end s | frameAt | WxH | source`。**0.7.1 起无 fixed 首帧**（不写 fixed/first.png；本地 fixedFrames=[]）。0.7.0 的旧 timeline 无 numbering 标记（抽样 2..N）按旧口径显示。
+- **`coarse.sampling`**：`tier,durationSec,minFrames,tierMaxFrames,maxFrames,maxSheets,capacity,cellCapacity,coverReserved,minSheetsNeeded,floorSec,integralSeconds,budget,maxCanvasSide,counts{anchor,floor,min,fill},anchorCount,anchorMerged,floor{sec,enabled,longSegments,added,skipped},minSplit{target,added,reached},fill{added,threshold}`（0.17.0 起 `capacity` 为可用视频采样容量，`maxFrames=min(tierMaxFrames,cellCapacity−coverReserved)`）；另有 `coarse.floor`、`coarse.marks[]`、`coarse.threshold`、`coarse.layout={kind:'avu-grid',cols:3,rows:5,cellsPerSheet:15}`；旧 `factor` 已移除，`coarse.strategy` 不再写。`coarse.sheets[]` 每项加 `cols,rows,filled,capacity,cells[].frameNo`。
 - **实测**：《一日一年》169.088s / 30fps：32 刀+2 积分点=35 锚点段；19 段 >5s；floor 名额 5 个 → 按最长取 5 段（含花段 41.533–61）→ 40 帧、3 张（15+15+10）、frameNo 1..40；花段帧 46.400 与 56.133（旧版只有 51.267 一格）。skipped=14、min=0、fill=0；无 fixed 首帧、imageIndex 1..3（3 张拼图）。
 - **兼容**：schemaVersion 仍 `avu.timeline.v2`；旧 timeline 无 frameNo 时数据仍可读（0.13.0 起模型文本不再输出帧号表）。已退役（不在 schema/设置页）：`maxFrames`、`durationTiers`、`strategy`。`budget`/`maxCanvasSide` 仍用于 3×5 fitCanvas。
 - **已知边界**：floor 只看时间不看语义；一次不递归；阈值未单独标定；极短源片受 1 源帧物理下限；不做口播/图文分类。粗看耗时增加（169s 实测约 8.4s：storyboard 3.4s + scan 2.7s + render 2.2s）。
@@ -34,10 +34,10 @@
 ## 侧栏可视化设置页（0.10.0 / S4.2；字段口径沿用 0.7.1–S3.4）
 
 - **入口**：DSH 左侧栏「音画理解（avu）」（`sidebar.panellist`，id=`av-understand`）+ 主面板（`main`，key=`av-understand`）。**插件页配置卡片已移除**：`client.js` 只注册侧栏入口与主面板，不注册 `plugins.row.config`，插件详情页“设置”标签下没有 avu 配置卡片/按钮。`dsh.client.immediately=true` 保证入口在启动阶段加载。
-- **0.11.0 / S4.3 banner 五分区**：`音频解析`（默认主页）/ `视频` / `音频` / `模型管理` / `高级设置`。旧的“设置”标签拆为视频（来源与热评、粗看抽帧、精看策略、精看进阶阈值、精看次数与等待、精看放大图）、音频（ASR/VAD）、高级设置（基础设施）；三个设置分区合计 41 个行为/基础设施配置项（0.15.0 起含「旧产物自动清理」2 项），另有 12 个云端 ASR 配置项在模型管理页（T2；全部 schema 共 53 项），每项显示当前生效值、默认值、范围/步长与中文说明（可展开），支持修改、撤销、单项“恢复默认”、保存；分区各自保留草稿。保存经 `configEditor.edit` 写回同一份 profile 配置；volatile 项即时生效，基础设施项保存后插件自动重载；恢复默认发送 `null` 以删除覆盖。
-- **音频解析主页**：输入本地音频或视频路径，插件直接提取音轨并做 VAD + 语音识别，只生成文本与时间轴产物，**不调用模型、不生成回答**；状态 `audio_ready`，产物在 `<插件目录>/results/<名称>_<时间戳>/`（`audio/transcript.json`（唯一转写产物：`text` 全文 + 句级 `index/start/end/text`），根目录 `timeline.json`/`job.json`/`run.log`，`video/` 为空）。内部为 `audioOnly` 任务：对视频文件也只处理音轨，不抽帧、不建 coarse；与 `av_analyze` 的 `audio:true`（画面后再转写）区分。只接受本地路径，不支持链接。
+- **0.11.0 / S4.3 banner 五分区**：`音频解析`（默认主页）/ `视频` / `音频` / `模型管理` / `高级设置`。旧的“设置”标签拆为视频（来源与热评、粗看抽帧、精看策略、精看进阶阈值、精看次数与等待、精看放大图）、音频（ASR/VAD）、高级设置（基础设施）；三个设置分区合计 43 个行为/基础设施配置项（0.16.0 的 waitMode、0.17.0 的 lnnPolicy 与「旧产物自动清理」2 项），另有 12 个云端 ASR 配置项在模型管理页（T2；全部 schema 共 55 项），每项显示当前生效值、默认值、范围/步长与中文说明（可展开），支持修改、撤销、单项“恢复默认”、保存；分区各自保留草稿。保存经 `configEditor.edit` 写回同一份 profile 配置；volatile 项即时生效，基础设施项保存后插件自动重载；恢复默认发送 `null` 以删除覆盖。
+- **音频解析主页**：输入本地音频或视频路径，插件直接提取音轨并做 VAD + 语音识别，只生成文本与时间轴产物，**不调用模型、不生成回答**；状态 `audio_ready`，产物在 `<插件目录>/results/<名称>_<时间戳>/`（`audio/transcript.json`（唯一转写产物；0.16.0 起仅句级 `index/text` + 可选平台 chapters/summary），根目录 `timeline.json`/`job.json`/`run.log`，`video/` 为空；完整句级时间/引擎/耗时在 `timeline.transcript`）。内部为 `audioOnly` 任务：对视频文件也只处理音轨，不抽帧、不建 coarse；与 `av_analyze` 的 `audio:true`（画面后再转写）区分。只接受本地路径，不支持链接。
 - **模型管理（0.14.0 / T2 改版）**：顶部「本地引擎 / 云端引擎」两个页签。**本地引擎**：SenseVoice 多语 / Paraformer 中文两张引擎卡片（点击选中、非当前默认可「设为默认」写 `audioEngine`、当前默认有徽标），目录卡常驻显示实际 `<audioDataRoot>/models` 与视觉目录并提供「更改目录」跳高级设置；下方按引擎列出音频模型（Silero VAD、SenseVoice small·int8、Paraformer 中文、CT-Transformer 标点）的名称/用途/大小/sha256/已安装/实际占用/下载进度/失败原因/适用引擎/目录，可下载安装（进度、失败提示）、清理（二次确认）；清理限制：Silero VAD（两种引擎必需）、当前默认引擎需要的模型、下载中的模型、引擎忙或有音频任务运行/排队时拒绝并给出原因。**视觉模型（LNN/TRNN，S4.4）**不再内置：本地页独立卡片展示名称/用途/文件大小/sha256/固定下载源/目录/状态（未安装/下载中/已安装/失败/损坏），可下载/重试/清理（二次确认）；下载中或有视频任务运行/排队时禁止清理。**云端引擎**：5 家服务商卡片（已配置/未配置、当前云端引擎高亮）+ 选中后的凭据与设置面板，可保存、清除凭据、测试连接、启用并设为当前云端引擎、切回本地；详见 0.14.0 章节。
-- **后端**：`src/settingsRoutes.js` 在 webServer 上注册 `/dsh-av-understand` 前缀路由：`GET/PUT /config`、`GET /models`、`POST /models/install`、`GET /models/install/:taskId`、`POST /models/remove`、`POST /parse {input}`、`GET /parse/:jobId`，以及 T2 的 `GET /cloud`、`PUT /cloud/credentials`、`POST /cloud/credentials/clear`、`POST /cloud/test`。配置用同一份 schemastery `Config` 校验；模型状态用 `ModelStore`；安装任务只在内存中跟踪进度/错误；`/parse` 提交 `manager.submit(input,{audioOnly:true})` 并返回任务状态/产物目录/转写结果。
+- **后端**：`src/settingsRoutes.js` 在 webServer 上注册 `/dsh-av-understand` 前缀路由：`GET/PUT /config`、`GET /models`、`POST /models/install`、`GET /models/install/:taskId`、`POST /models/remove`、`POST /parse {input}`、`GET /parse/:jobId`、0.18.0 的 `GET /logs`、`GET /logs/:jobId`、`DELETE /logs`（需 `{confirm:true}`），以及 T2 的 `GET /cloud`、`PUT /cloud/credentials`、`POST /cloud/credentials/clear`、`POST /cloud/test`。配置用同一份 schemastery `Config` 校验；模型状态用 `ModelStore`；安装任务只在内存中跟踪进度/错误；`/parse` 提交 `manager.submit(input,{audioOnly:true})` 并返回任务状态/产物目录/转写结果。
 - **客户端**：`client.js` 用 React slot 组件实现（自写控件，不导入宿主 Client 包），样式使用 `--dsw-alias-*` 主题 token；设置页数据写入/读取均走上面的 Host 路由。
 - **验证**：开发记录与验收证据在工作区维护，不随发布包分发。
 
@@ -54,7 +54,8 @@
 - `inspectPeakAbs`（默认 15，1–100；**通常保持默认**）：尖峰必取的绝对分地板（在 ±`inspectPeakHalfWindowSec` 内局部最大且分数 ≥ 本值的帧，按分数优先保留）。调高→更严格、小变化不算尖峰（省帧但可能漏抓）；调低→易抓小变化但静态噪声（实测静态最高约 6 分）可能误入。与 `inspectPeakHalfWindowSec`、`inspectFillFloor`、`inspectFps`、`inspectMaxFrames` 互相影响。
 - `inspectPeakHalfWindowSec`（默认 0.2，0.05–2；**通常保持默认**）：尖峰局部最大窗口半宽；分数相同的平顶只取最早一帧。调小→相邻近的高分帧更易各自成峰（更密/可能重复）；调大→只留稀疏大峰（省帧但压掉邻近小峰）。与 `inspectPeakAbs`、`inspectFps`（峰间仍需 ≥1/fps）、`inspectMaxFrames` 互相影响。
 - `inspectFillFloor`（默认 10，0–100；**通常保持默认**）：高变化补位的最低分；有余量时按分数从高到低补入 ≥ 本值且与已选点间隔 ≥1/fps 的帧；静态窗口分数都低于本值，不补位。调低→补位更多更密更费图；调高→补位更少更省图但低谷变化可能不补。与 `inspectFps`、`inspectMaxFrames`、`inspectPeakAbs`、`inspectMotionEquivSec` 互相影响。
-- `waitMs`（默认 150000）：`av_analyze` 同步等待上限。
+- `waitMode`（默认 auto）：auto 按视频时长动态等待；fixed 使用 `waitMs` 固定上限（1000–840000）。
+- `waitMs`（默认 150000）：**仅 waitMode=fixed 时生效**；旧 profile 的 `waitMs` 在 auto 下不再截断动态等待，设置页/日志显示兼容提示。
 - `fetchHotComments`（默认 false）：链接任务是否额外请求平台热评；关闭时不请求评论接口，`metadata` 不含热评字段。
 - `coarseFloorSec`（默认 5，0=关闭，开启时 2–30）：粗看低变化时间底网；`integralSeconds`（默认 6，1–30，全档统一不再拉长）：积分锚点等价秒数；`maxSheets`（默认 4，1–4，3×5=15 格/张的容量）；`budget`（2400000）/ `maxCanvasSide`（1900）：3×5 均匀网格像素预算/长边（S3.5，16:9 默认 1302×1221、单格 433×243）。
 - 已退役（不在 schema/设置页）：`maxFrames`、`durationTiers`、`strategy`。
@@ -100,7 +101,7 @@
 ## 音频转写（S4.1 / 0.9.0）
 
 - 实现：`src/audio.js` 负责解码/模型/VAD/ASR/时间轴；`src/stt/` 是 dsh-voice-to-text 0.2.2 的 14 个文件（MIT，逐文件 SHA-256 见 `docs/S4.1-vendored-stt-manifest.json`），跑在独立 worker 子进程；`sherpa-onnx-node` 1.13.8 是 avu 自己的依赖。
-- 结果：`timeline.transcript` = `{status:'ok', engine, model, language, durationSec, container, audioCodec, speechSpanCount, chunkCount, sentenceCount, text, sentences:[{index,start,end,text}], transcriptFile:'audio/transcript.json', timings}`（0.12.1 起无 `wordCount`、无 `sentences[].words`、无 `transcriptTextFile`）。`audio/transcript.json` 是唯一转写产物（pretty JSON，含 `text` 全文与句级时间戳；不再生成 `transcript.txt`）；句级 start/end 已钳制在 `[0, duration]` 并按时间升序。旧产物的 `words`/`transcript.txt` 保留原样，不迁移、不改写。
+- 结果：`timeline.transcript` = `{status:'ok', engine, model, language, durationSec, container, audioCodec, speechSpanCount, chunkCount, sentenceCount, text, sentences:[{index,start,end,text}], transcriptFile:'audio/transcript.json', timings}`（0.12.1 起无 `wordCount`、无 `sentences[].words`、无 `transcriptTextFile`）。`audio/transcript.json` 是唯一转写产物（0.16.0 起为清洁副本：仅句级 `index/text` + 可选平台 chapters/summary，不再含 `text` 全文/start/end/引擎/耗时；完整字段在 `timeline.transcript`；不再生成 `transcript.txt`）。旧产物的 `words`/`transcript.txt` 保留原样，不迁移、不改写。
 - 纯音频时间轴：`{schemaVersion:'avu.timeline.v2', status:'audio_ready', source, media:{kind:'audio',duration,container,audioCodec}, transcript, deepViews:[]}`；无 `video`/`coarse`/`shots`/`frames`。
 - 视频 `audio:true`：视觉粗看照旧执行；转写成功追加 `timeline.transcript`；失败只写 `timeline.transcript={status:'failed',engine,error}`，粗看仍为 `coarse_ready`。
 - 模型：`audioDataRoot`（默认 `<插件目录>`）下的 `models/`：silero-vad、sensevoice-small-int8、paraformer-zh-2023-09-14、punct-ct-transformer-zh-en-int8；缺模型时按 `audioModelOrigins` 下载并校验，默认顺序 modelscope → huggingface → hf-mirror。
@@ -133,14 +134,14 @@
 ### 模型侧只保留必要信息
 
 - 设计：用户要求工具“尽量只给模型返回 video 拼图块（粗看或精看）、audio 台词、必要的警告（如模型缺失）”，其他细节不直接返回，改为提示 `timeline.json` 的路径并注明“只看画面理解视频无需阅读”。
-- `src/present.js`：重写 `coarseText` / `inspectText` / `transcriptLines` / `audioText`。
-  - 粗看成功：`粗看完成：jobId=…` + `视频拼图：返回 N 张图片（S 张粗看拼图[ + 1 张平台封面（非视频帧）]，按图片顺序）。` + 必要警告（`警告（场景检测）：…` 仅在 `timeline.sceneDetector.note` 存在时；转写失败为 `警告（音频转写）：失败…`） + 音频台词（若 `transcript` 存在；句级 `#N | start-end s | text`） + `本次产物详细数据：<dir>/timeline.json（同目录还有 job.json、run.log 等；只看画面/台词理解视频无需阅读）。` + `需要更仔细看某段画面时，再调用 av_inspect({jobId, ...})。`
+- `src/present.js`：当前为 `coarseText` / `inspectText` / `transcriptNotice` / `audioText`（0.16.0 移除 `transcriptLines` 的时间戳台词注入）。
+  - 粗看成功：`粗看完成：jobId=…` + 图片行（按**本次实际附图数**：首次返回 N 张时写“返回 N 张图片…”，重复查询 images 为空时写“本次未附图（完整图片清单/图号映射见 timeline.json）”，并保留 delivery note；0.16.1 L1；0.17.0 封面入格时另说明在 sheet-1 第 1 格/编号 0 且不单独返回） + 必要警告（`警告（场景检测）：…` 仅在 `timeline.sceneDetector.note` 存在时；转写失败为 `警告（音频转写）：失败…`） + **清洁 transcript 文件指针**（`<dir>/audio/transcript.json`，仅 index/text；不再注入 `#N | start-end s | text`） + `本次产物详细数据：<dir>/timeline.json…` + 继续 `av_inspect` 提示。
   - 粗看失败/等待：仅保留失败阶段/错误类型/原因/建议/产物目录，或 `任务仍在处理中：jobId=… status=… stage=…` 与 `av_status` 提示。
   - 精看成功：`精看完成：jobId=…（deep-00N，返回 N 张放大拼图，按图片顺序）。` + （附图失败警告） + `已追加到精看记录（deepViews 共 N 条）…` + `timeline.json` 提示 + 继续精看提示。
-  - 纯音频：`音频转写完成：jobId=…` + 句级台词 + `本任务没有画面，不能调用 av_inspect。` + `timeline.json` 提示。
+  - 纯音频：`音频转写完成：jobId=…` + 清洁 transcript 文件指针（不再注入句级时间戳台词） + `本任务没有画面，不能调用 av_inspect。` + `timeline.json` 提示。
 - `index.js`：`renderCoarse` 返回值不再包含 `timeline`；`av_inspect` 返回值不再包含 `deepView`；两者只返回 `{jobId,status,stage,artifactDir,text,images}`（失败另有 `failedStage/failureCode/retryable/hint/reason`）。工具描述同步为精简返回口径。
 - 详细数据仍完整保存在 `<artifactDir>/timeline.json`（`coarse`/`shots`/`frames`/`cuts`/`marks`/`deepViews`/`transcript` 等）与 `job.json`/`run.log`；程序需要时读文件，不依赖工具返回值。
-- 测试：`test/present.test.mjs` 重写为精简文本断言（图片数量、警告、音频台词、路径提示；不含镜头/预算/帧号/热评等）；`test/audio.test.mjs`、`test/comments.test.mjs`、`test/layout.test.mjs` 同步。真实 `av_analyze({audio:true})`（job `avu-20261227-195135-434698be`）与 `av_inspect` 证实返回 keys 只有 `jobId/status/stage/artifactDir/text/images`，不带 `timeline`/`deepView`；文本只含上述必要内容；`timeline.json` 仍含 14 shots、4 句 transcript 与 deepViews。
+- 测试：`test/present.test.mjs` 精简文本断言（图片数量/本次实际附图数、警告、清洁 transcript 指针、路径提示；不含镜头/预算/帧号/热评等）；`test/audio.test.mjs`、`test/comments.test.mjs`、`test/layout.test.mjs`、`test/p1Runtime.test.mjs` 同步。真实 `av_analyze({audio:true})`（job `avu-20261227-195135-434698be`）与 `av_inspect` 证实返回 keys 只有 `jobId/status/stage/artifactDir/text/images`，不带 `timeline`/`deepView`；文本只含上述必要内容；`timeline.json` 仍含 14 shots、4 句 transcript 与 deepViews。
 
 ### outputRoot 保存卡住与旧产物迁移
 
@@ -195,7 +196,7 @@
 
 - 分块与时间：`audio.js` 用 VAD 得到 spans，`buildChunks` 合并为 chunk；`transcribeCloud` 对每个 chunk 调 `readWavSlice(wavPath, chunk.start, chunk.end)` 取内存 WAV，调用 provider；provider 返回的相对时间加上 `chunk.start` 并钳制在 chunk 内，过滤空文本/非正时长，最后按开始时间排序。`onLog` 只写 `cloud <provider>: chunk i/n -> N sentence(s) [model]`，不含凭据；错误信息经 `redact(secret values)` 替换为 `***`（值长度 ≥4）。
 - `testCloudProvider`：OpenAI `GET <base>/models`；DashScope `GET /api/v1/uploads?action=getPolicy&model=…`；腾讯云/讯飞/火山引擎没有无副作用的探测接口，只校验凭据完整性并返回明确说明（沿用原插件策略）。
-- `audio.js` 的 transcript：`engine` = provider id，`model` = 实际模型/引擎类型（如 `gpt-4o-transcribe`、`paraformer-v2`、`16k_zh`、`lfasr-llm`、`bigmodel`），`language` 优先 provider 返回值，否则 `guessLanguage(fullText)`/auto；`dataRoot` 仍为本地模型数据根。仍只写 `audio/transcript.json`（句级 index/start/end/text，无 words/txt）。
+- `audio.js` 的 transcript：`engine` = provider id，`model` = 实际模型/引擎类型（如 `gpt-4o-transcribe`、`paraformer-v2`、`16k_zh`、`lfasr-llm`、`bigmodel`），`language` 优先 provider 返回值，否则 `guessLanguage(fullText)`/auto；`dataRoot` 仍为本地模型数据根。仍只写 `audio/transcript.json`（0.16.0 起清洁副本仅句级 index/text + 可选平台 chapters/summary；完整句级 start/end/engine/timings 在 `timeline.transcript`，无 words/txt）。
 
 ### API（src/settingsRoutes.js，均在 `/dsh-av-understand` 前缀）
 
@@ -221,7 +222,7 @@
 - 界面“保存后重载”的真实 UI 流程需再在用户空闲时复测；自动化已覆盖“PUT 不等待重载”与“重载后按新值轮询”的核心路径。
 ## 0.15.0：旧产物自动清理（T3，2026-12-27）
 
-- 配置（`src/config.js`）：`artifactCleanupEnabled`（boolean，默认 `true`）、`artifactCleanupRetentionDays`（number，1–365、step 1，默认 `3`）；均为 live，不在 `RESTART_KEYS`。客户端 `FIELDS` 增加这两项（`group:'cleanup'`，全部 53 项），`GROUPS` 增加「旧产物自动清理（保存即生效，无需重启）」，`SECTION_GROUPS.advanced` 增加 `cleanup`（仍属「高级设置」分区）。
+- 配置（`src/config.js`）：`artifactCleanupEnabled`（boolean，默认 `true`）、`artifactCleanupRetentionDays`（number，1–365、step 1，默认 `3`）；均为 live，不在 `RESTART_KEYS`。客户端 `FIELDS` 增加这两项（`group:'cleanup'`，0.15.0 时全部 54 项；0.17.0 增 lnnPolicy 后全部 55 项），`GROUPS` 增加「旧产物自动清理（保存即生效，无需重启）」，`SECTION_GROUPS.advanced` 增加 `cleanup`（仍属「高级设置」分区）。
 - 模块 `src/artifactCleanup.js`：
   - `assertSafeCleanupRoot(root)`：拒绝空目录、磁盘根（如 `C:\`）、用户主目录及其上级（防止误把 home/整盘当输出根）；解析为绝对路径。
   - `latestTaskActivityMs(dir)`：分别读取顶层 `timeline.json` 与 `job.json`：若 JSON 有可解析的 `updatedAt` 用它，否则用文件 `mtime`；两者取**较新者**。没有顶层标记文件的目录不算任务。
@@ -236,9 +237,9 @@
 
 ## 工具接口补充
 
-`av_analyze({ input, audio? })`：`input` 必填，字符串；`audio` 可选布尔（视频任务是否追加音频转写，默认 false；纯音频任务无需传）。链接来源失败时返回 `status='failed'`、`failedStage`、`failureCode`、`reason`，部分错误带 `retryable` 与 `hint`。成功返回 `{jobId,status,stage,artifactDir,text,images}`（0.13.0 起不再返回 `timeline`；`images` 与 `timeline.coarse.images[]` 同序；纯音频任务为空），完整数据在 `<artifactDir>/timeline.json`。纯音频任务成功时 `status='audio_ready'`。
+`av_analyze({ input, audio? })`：`input` 必填；`audio` 可选布尔。0.16.0 起本地视频/链接默认 `audio:true`，显式 `false` 跳过；云端 ASR 已启用时未显式 `true` 不转写/不上传；纯音频始终转写。默认自动等待按视频时长动态（`waitMode=auto`），超预算返回 pending；成功返回 `{jobId,status,stage,artifactDir,text,images}`，不返回 `timeline`；台词只读清洁 `audio/transcript.json`，完整数据在 `timeline.json`。
 
-`av_status({ jobId })`：返回结构与 `av_analyze` 相同（0.13.0 起同为精简结果）；图片只在任务首次成功回传时附带，之后 `images=[]`，文本提示不重复附图；`timeline.json` 路径在 `artifactDir`/text 中。
+`av_status({ jobId, waitMs? })`：返回结构与 `av_analyze` 相同（精简结果）；可选 `waitMs` 0–840000（0=立即）覆盖本次等待；省略按 `waitMode`（auto 动态/fixed 固定）。图片只在首次成功回传时附带，之后 `images=[]`；超预算返回 pending 且后台继续；完整 `timeline.transcript` 在 `timeline.json`。
 
 `av_inspect({ jobId, question, from?, to?, times?, mode?, fps?, maxFrames?, maxSheets?, maxInspects? })`：`jobId/question` 必填。区间模式必须给 `from`/`to`（秒，`to` 不超过视频时长，`to-from` 至少 0.2s，更短明确拒绝并提示可用区间），可选 `mode:'adaptive'|'uniform'`（缺省取配置 `inspectMode`，默认 adaptive）；`fps` 省略取 `inspectFps`（默认 4，范围 0.25–8，超出夹取；adaptive 为最快密度上限并受源帧率约束，uniform 为均匀帧率）；`maxFrames` 省略取 `inspectMaxFrames`（默认 12；adaptive 1–48、uniform 4–48，超出夹取）。精确时刻模式用 `times`（1–48 个绝对秒，`0≤t<duration`；升序、<0.05s 去重保留较早者；与 `from/to/fps` 及 `mode:'uniform'` 互斥）；`maxSheets` 1–3 缺省取 `inspectMaxSheets`（默认 1，0/4 等拒绝）；`maxInspects` 省略取 `maxInspectsPerJob`（0=不限）。所有参数校验与次数上限检查都在扫描/渲染/落盘之前，被拒绝的请求不新增 `deepView`、不建目录、不写图片、不做扫描/取帧。0.13.0 起工具不再返回 `deepView` 对象，只返回 `{jobId,status,stage,artifactDir,text,images}`；完整 `deepView`（旧字段 `frames[]` 仍严格是 `{cell,sheet,start,end,frameAt,width,height}`、`images[]`、`question`、`range`、`fps`、`requestedMaxFrames`、`timings`，新增可选 `mode`、`times`、`sampling`、`activity`、`sheetCount`、`cellCount`；无 `answer`/`model`）写入 `<artifactDir>/timeline.json` 的 `deepViews[]`。`images` 为本次返回的放大拼图（按 sheet 升序；本任务精看次数上限仍生效）。`frameAt` 为源帧对齐后的实际取帧时刻（偏差 ≤1/源 fps；末帧周期内钳制到最后真实源帧），`start/end` 为兼容旧字段的邻域区间；`times` 的 `range` 取最小/最大请求点。实际帧数/时刻以返回 `frames` 与 `sampling` 为准。
 ## 0.15.0 T4：许可、第三方声明、隐私审计与打包（2026-12-27）
@@ -287,3 +288,82 @@
 - 测试鱼原始探针在当前代码上的结果：engine 探针 `settledBeforeAbort:true`、error `engine/request-timeout`、worker `stopped`；job 探针 `jobsCount:0, cleanupSkipped:null`；cleanup 探针 `secondRunReusedFirstPromise:false`、`fiveDaysStillOnDiskAfterConfigSaveScan:false`。
 - 版本 0.15.1；`package.json`/`package-lock.json` 同步；T4 0.15.0 不再作为封版号；README、CHANGELOG、T4 部署交接清单同步。
 - 未修（低风险/风格，未在本轮必须清单）：review L-3（保存/迁移与清理无共享 mutex、并发保存未串行化）、L-5（client fetch 无超时/轮询无 in-flight 防重入）、S-1/S-2 结构风格。T2-D1 仍按 21:43 暂缓。真实云/弱网等既定暂缓项未变。
+
+## 0.16.0/0.16.1：P1 动态自动等待、清洁 transcript、audio 默认、长视频停止（2026-12-28）
+
+### 动态等待
+
+- 基准：`测试产物` 中 18 个已成功视频/链接任务（createdAt → run.log 首个 `stage=done`，不含后续 av_inspect）。≤30s：11 个，解析 1.1–3.2s；30s–3min：5 个，4.2–16.5s；3–10min：2 个（271.07s/48.6s、495.68s/57.1s）；10–20min、>20min：0 个。
+- 预算（`src/waitBudget.js`，0.16.1 基准）：21 个已成功视频/链接任务。≤30s 11 个 1.1–3.2s→60s；30s–3min 5 个 4.2–16.5s→60s；3–10min 2 个 48.6–57.1s→120s；10–20min 1 个 370.8s（2×=741.6s）→780s；>20min 2 个 145.5s（仅画面）/209.7s（带音频），2×max=419.4s，但预算由 600s 硬停止决定为 660s；时长未知/纯音频未知 300s。总 auto 等待上限 780s。等待预算包含排队时间；时长在排队/取源后取得时按新档位与已等待时间重新比较；超预算返回带 jobId 的 pending，不取消任务。
+- 配置：`waitMode` 默认 auto；`waitMode=fixed` 时才使用 `waitMs`（1000–840000）；旧 profile 的 `waitMs=15000` 在 auto 下不再截断动态等待，插件日志/设置页 `warnings` 会提示旧键，设置页 `waitMode` 可显式改 fixed；不静默忽略。
+- 工具超时：`av_analyze`/`av_status` 的 `timeoutMs=960000`（16 分钟），fixed/显式 `waitMs` 上限 840000，留 120 秒收尾/附图余量；`waitSettled` 监听 `exec.signal`，等待预算耗尽/取消时立即收尾，不取消后台任务。`av_status` 支持 `waitMs` 临时覆盖（0=立即）。
+- 并发附图：`src/coarseImages.js` 用按 job 的 WeakMap claim 互斥；仅 owner 保存全部图片成功后置 `coarseImagesDelivered=true`；并发 waiter 等 owner 完成后返回空图并附“已在此前结果回传过”，owner 失败不标 delivered、waiter 可重试；不返回半套图。
+- 旧 profile 清理建议：profile 的 `cordis.patch.yml` 中 `waitMs: 15000` 行可删除（不影响 auto 动态等待）；也可以在设置页把 waitMode 设为 fixed 明确启用固定 15 秒（不推荐）。
+
+### 清洁 transcript 与 audio 默认
+
+- `audio/transcript.json`（仅成功转写写盘）：`{ sentences:[{index,text}], chapters?: string[], summary?: string }`；句级只允许 `index`/`text`；chapters/summary 仅来自抖音平台 metadata 且非空；本地/B站/空值省略；不生成摘要/章节，不含 start/end/engine/language/timings/本机路径；失败不写清洁文件。
+- `timeline.transcript` 保留完整记录：status/engine/model/language/durationSec/sentenceCount/text/sentences[{index,start,end,text}]/transcriptFile/timings（视频 audio 时 requestedBy）/失败信息；可选复制非空平台 chapters/summary。首页 `/parse` 继续读 `job.timeline.transcript`，句子时间显示不变。
+- 模型文本：`av_analyze`/`av_status`/纯音频文本不再注入 `#N | start-end | text`；成功只给 `audio/transcript.json` 指针（含总句数与“仅 index/text”说明），失败只保留警告；不生成/不注入。
+- 0.16.0 breaking：旧 `audio/transcript.json` 字段被移除；旧任务目录不迁移/不改写/不双写旧 schema；外部消费者读完整时间需改读 `timeline.transcript`。
+- audio 默认：`resolveAnalyzeAudio`（工具层）——显式 true→true，false→false；未传时本地（cloudAsrEnabled !== true）→true，云端已启用→false。JobManager/首页 `/parse` 的显式默认语义未改；纯音频始终转写（当前引擎；云端已启用时仍会发送）。
+- 云端/模型配置：`waitMode` 新增后 schema 字段 54；`client.js waitMs` 上限 840000、描述仅 fixed；test/fixture/版本断言更新到 0.16.1。
+
+### 测试
+
+- 全量 `npm.cmd test` **201/201**（0.16.1；0.16.0 为 197）：新增 `test/p1Runtime.test.mjs`（动态表/回退、旧 waitMs=15000 不截断、waitSettled 终端/超时/取消/预算变化、并发附图只一次、owner 失败重试、index 接线；0.16.1 增附重复 `renderCoarse` 与长视频看门狗/短时清除/成功警告测试），并更新 audio/present/layout/config/settings/runtimeSafety/version 断言。
+- P1-0 实测：安装版 DSH 0.4.0-rc.1 的真实 timeout-policy 包（Electron-as-Node 隔离运行）中，960000ms 长探针约 960.064s 返回 TOOL_TIMEOUT（abort 在约 960.008s），短任务不被替换，150ms 协作探针正常；完整模型回合/桌面真机待验收。
+
+### 0.16.1：L1/L2 与 >20min 停止
+
+- **L1 附图计数**：`coarseText(job, pending, delivery)` 按本次 `delivery.returnedImages` 输出；首次 N 张写“返回 N 张图片”，重复/并发 waiter/宿主无 attachments 为 0 张时写“本次未附图”并保留 note，不再写“返回 N 张图片”。`renderCoarse` 先附图后生文并已导出供测试。
+- **L2 文案**：`client.js` 的 `outputRoot` 字段与首页说明、`src/config.js` 的 `outputRoot` 说明、`docs/DETAIL.md` 的旧 transcript 段落更新为清洁文件 + `timeline.transcript`；`audio.test.mjs` 旧测试名同步；设置项计数在 0.16.1 为 42/54；0.17.0 增 lnnPolicy 后为 43/55。
+- **基准样本**：10–20min 抖音 `https://v.douyin.com/Xbqguvvq0Yw/`，829.488s/4K，job `avu-20261228-232756-5891219c`，370.8s 完成，4 张/50 格、198 句，清洁 transcript 无平台 chapters/summary；>20min 抖音 `https://v.douyin.com/d1t9Mlcv5yU/`，1314.971s/1080p，带音频 job `avu-20261228-233939-8dee4c53` 209.7s 完成（未到 600s），4 张/60 格、331 句，`chapters:["第三集"]` 进入清洁文件、空 summary 省略；仅画面同源 job `avu-20261228-233706-0059512e` 145.5s 完成。
+- **停止机制**：`JobManager.armLongVideoDeadline` 在任务开始执行（含排队后的 resolve/download）时安装计时器；`probe` 确认 ≤1200s 后清除，>1200s 保留 600s 硬停止。到点通过 per-job AbortController 以 `video_long_video_timeout`（不可重试）中止；`resolve.js` 下载/分段/合并、vendored `pipeline.js` 扫描/视觉阶段、`analyze.js` 各阶段均转发/检查 signal。
+- **部分结果与限制**：截止在 render 期间或之后 → 本轮已渲染的拼图仍落盘，交付 `coarse_ready`，跳过或在 audio 阶段中止转写（timeline.transcript 记失败、不写清洁文件），`timeline.longVideo` 带 `over20min/stopLimitSec:600/warning/stoppedAtTimeout/stoppedStage`；模型文本带“警告（长视频）：视频时长大于20min，解析可能不完全。”。截止在成图前（resolve/download/probe/storyboard/scan）→ 无图可交付，job 以 `video_long_video_timeout` 失败，带同一警告与建议，不伪造时间轴。真实缩短期限实测：45s 在 `extracting`（渲染期间）到期 → `coarse_ready` + 4 张/60 格 + 音频跳过；3s 在 `extracting` 早期到期 → 失败且无 timeline。
+- **样本证据说明**：两个 >20min 完整样本均未触发 600s，因此 600s 到点行为由真实流水线 + 45s/3s 缩短计时验证，另有无网络单测 35ms 看门狗；不是 600s 真等。
+- **vendored**：`src/storyboard/pipeline.js` 仅转发可选 `signal`，同步 manifest/THIRD_PARTY_NOTICES；不传 signal 时行为不变。
+- **未真机**：`summary` 仍无真实非空样本；完整模型回合/桌面重复查询 L1 体验待测试鱼；真实云端/弱网按原口径暂缓。
+
+## 0.17.0：P2 封面并入 sheet-1 与第 7 项场景检测（2026-12-29）
+
+### 封面入格
+
+- 时序：probe → `loadStoryboardKit`/`coarseRenderGeometry` → `prepareCoarseCover`（归一化 `source/cover.*` → `video/cover.png` → 通过视觉层 frames helper 转 cellW×cellH 原始缓冲）→ 采样 → `planCoarse` → `renderCoarsePoints({cover})`。失败/无封面 → c=0，不预留格、不放空槽。
+- `src/coarseRender.js`：新增 `coarseRenderGeometry`；`renderCoarsePoints({cover})` 把封面放 sheet-1 slot 0，rect.index=0/via=cover，burn 编号 0；视频帧 frameNo 始终 1..N，`frames[]` 不含封面；`sheets[0].cells` 含 `{cell:1,sheet:1,frameNo:0,source:"cover",width,height}`，`filled` 含封面；`sheetCount=ceil((N+c)/15)`；容量按 `maxSheets×15−c` 校验；无封面时旧布局/旧字节路径不变。
+- `src/sampling.js`：`coarseSamplingForDuration(duration, config, {cover})` 增 `coverReserved/cellCapacity`，`capacity=maxSheets×15−c`、`maxFrames=min(tierMax,capacity)`、`minSheetsNeeded=ceil((minFrames+c)/15)`、`capacityConflict=capacity<minFrames`。默认 c=0 与旧行为一致。
+- `src/analyze.js`：`prepareCoarseCover` 导出，封面在采样前完成；`coarse.cover`（成功 embedded/失败 state+errors）、`coarse.fixed.cover` 状态保留；`fixedFrames=[]`；`buildCoarseImageManifest` 只返回 sheet（旧 v2 的 `coarseImagesOf` 仍可读取独立 cover）。`coarseText` 封面提示改为“已拼在 sheet-1 第 1 格（编号 0），不单独返回”；`coarse.sheets[].cells` 保留 `source:"cover"`。
+- 测试：`test/sampling.test.mjs`（c=0/1 capacity 60/59、冲突、minSheetsNeeded、maxFrames）；`test/coarseRender.test.mjs`（N=14/15/29/30 有/无封面、sheetCount、cell/frameNo、cover cell、burn 0、容量不足）；`test/cover.test.mjs`（无封面/成功/归一化失败/转格失败）；`test/present.test.mjs`（images 只有 sheet、旧 v2 独立 cover 可读、文案）；`test/p1Runtime.test.mjs` 重复附图计数回归。
+- 真实集成（2026-12-29）：495.676s 134408 源、注入现有平台封面，job `avu-20261228-235641-66a479b9`（产物 `测试产物\douyin_7723737238244232488_20261228-235641`）：封面 503×214 入格，sheetCount=3、filled=[15,15,11]、cellCount=40、fixedFrames=0、images 仅 3 张 sheet（imageIndex 1..3）、frame0 在 sheet1 cell2/frameNo1、source/cover.jpg 保留、timeline `coarse.cover.embedded=true`、`coarse.sampling.coverReserved=1/capacity=59`。短本地 27.733s 封面缺失失败路径（job `avu-20261229-000026-1f4da135`）：`coarse.cover={embedded:false,state:"failed",errors:[...]}`、coverReserved=0/capacity=60、1 张/14 格、照常交付。无封面路径由单测与旧测试覆盖。
+
+### 第 7 项：诊断与显式策略（默认 0.4 不变）
+
+- `src/storyboard/shadow.js`：保留 `LIQUID_MIN_RATIO=0.4` 与默认 `liquidDecision`；新增 `LNN_POLICIES=[ratio,off,force]`/`normalizeLnnPolicy`；`off` 拒绝接管，`force` 仅显式开启并返回警告；未知值回退 ratio。新增 `clusterCuts`（按源帧取整、相邻间隔 ≤0.5s 合并）、`lnnRecallNonBurst`（HSV 非密集簇 = 簇内 <4 刀；±2 帧内命中率；仅诊断）、`CUT_CLUSTER_GAP_SEC=0.5`、`CLUSTER_BURST_MIN_CUTS=4`。
+- `shadowPass` 记录新增 `cutsHsvClustered/cutsLiquidClustered/lnnRecallNonBurst/lnnRecallMatched/lnnRecallTotal/lnnRecallBurstClusters/clusterGapSec/burstMinCuts/scanCacheHit`，保留 `cutsHsv/cutsLiquid/framesFrom`；`pipeline.js` 增显式 `lnnPolicy` 选项，`off` 跳过模型与 tap，`force` 接管时写警告，`scanCacheHit` 透传，并把诊断复制到 `sceneDetector.diagnostics`（两处返回清单）。
+- `src/config.js`/`client.js`：新增 live `lnnPolicy`（默认 `ratio`，可选 `off`/`force`），设置页“粗看抽帧”提供 select；schema 字段 55、三项合计 43。只影响之后的任务。
+- 真实正反例（当前代码、现有素材）：134408 新缓存 tap → LNN 89 / HSV 262，聚类 108/80，召回 0.619=60/97，`framesFrom=tap`/`scanCacheHit=false`，默认回退 HSV；同源缓存命中 decode → 93/262，聚类 108/84，召回 0.649=63/97，`framesFrom=decode`/`scanCacheHit=true`，仍回退 HSV。1315s 同源 233939 → 335/365，聚类 355/334，召回 0.927=329/355，tap/scanCacheHit=false，默认接管 `applied=liquid`。显式 `off` 实跑 → 262 刀、无模型日志；显式 `force` 实跑 → 接管 89 刀并写“可能漏切”警告。
+- 29min 动效（历史 213/4）：工作区无原始素材/任务（已列 测试产物/测试资料 与递归 job.json 核对），仅以历史基准 + `liquidDecision({cutsHsv:213,cutsLiquid:4})` 函数回归（仍拒绝）；未因此放宽默认门禁。
+- 测试：新增 `test/scenePolicy.test.mjs` 3 项（默认 0.4 不变/off/force/213:4 保护、聚类/召回口径、force 0 刀仍拒绝）；并更新 `test/visualModels.test.mjs` manifest 哈希断言所依赖的 S3.5 manifest。
+
+### P1.1 文案顺带修复
+
+- `src/analyze.js` 长视频跳过音频错误去掉 `warning` 尾部重复句号；`src/present.js` 对 `transcript.failed.code=video_long_video_timeout` 使用停止语义警告（不再给“检查引擎/显式 audio:false”建议），普通失败去重句号。
+- `src/jobs.js` 看门狗 `knownLong` 仅在已测得 >1200s 时用“视频时长大于20min”；probe 前用“视频是否超过20min尚未确认”，已测得短时长用中性说明；`longVideoStop.knownLong`/warning 透传，`coarseText` 失败前缀相应区分“警告（长视频）/（停止时限）”。
+- 新源码重跑到点证据：45s job `avu-20261229-000200-62836c74`（产物 `测试产物\douyin_7723616337372646675_20261229-000200`）→ coarse_ready、4 张/60 格、audio 跳过（transcript.failed code video_long_video_timeout）、`timeline.longVideo.stoppedAtTimeout=true/stoppedStage=extracting`；模型文本无 `。。`、音频警告为“长视频在停止时限到达后未转写，未写清洁 transcript；已生成的粗看画面保留。”。3s job `avu-20261229-000248-49ef9aed` → failed video_long_video_timeout、无 timeline、hint 为当前源码文案“长视频在停止时限到达时停止；已生成的粗看画面会保留，尚未生成的阶段不再继续。如需完整结果可缩短素材后重试，或先关闭 audio 以节省时间。”。
+
+### 验证/版本（收尾时填最终 pack 数字）
+
+- `npm.cmd run check` 退出 0；`npm.cmd test` **207 / 207**（0.16.1 为 201）；版本 **0.17.0**，package/lock/版本断言同步；`PACK_RESULT_PENDING`。
+- 未 commit/push/tag；tag v0.15.1；未改 profile/真实模型/测试鱼证据/旧报告/许可；未跑真实云端；未开始 P4。
+
+## 0.18.0：P4 首页解析日志栏（独立台账 + 清空，2026-12-29）
+
+- 新增 `src/taskHistory.js`：`TaskHistoryStore`（唯一 writer/串行队列/临时文件+原子 rename/失败 dirty 重试/损坏 `.corrupt-*` 保留/幂等回填/启动协调 queued/running）；`buildHistoryItem` 只白名单字段，不存 inputRaw/分享文案/transcript；`mergeLogItems` 内存 active 覆盖台账并按 `clearedAt` 过滤清空前的旧终态；`paginateLogItems` 稳定 `(updatedAt desc, jobId desc)` + base64url `{v:1,updatedAt,jobId}` 游标、status 过滤、limit 1..100；`sanitizeLogText`、`readLogTail`（只读尾部 ≤64KB、≤200 行、处理字节边界、脱敏）。默认台账路径 `$DSH_HOME/plugins-data/avu/task-history.json`，maxEntries 1000（active 不裁剪）。
+- `src/jobs.js`：构造可选 `history`，`persist()` 在 job.json 写入成功后 fire-and-forget `history.record(job,{timeline})`；历史写失败 catch，不影响任务/终态。submit/queued、setStage/running、终态 catch persist、writeTimeline 均经同一 persist 路径写台账；即“JobManager 唯一生产者 + store 唯一 writer”。
+- `index.js`：`manager.init()` 后创建/初始化台账（load → 当前 outputRoot 只读回填 → reconcile active；失败只记日志不阻塞），再传 `history` 给 `registerSettingsRoutes`、启动 T3；卸载时 flush。路由/T3 在台账初始化完成之后。
+- `src/settingsRoutes.js`：`history` 注入；`GET /logs`（列表合并、active 实时覆盖、limit/cursor/status 校验、对每条计算 artifactAvailable/logAvailable/statusLabel/artifactState、reason 脱敏、historyDegraded/corruptFile 提示）；`GET /logs/:jobId`（精确归属；artifactDir 必须当前/记录 outputRoot 的直接子目录、lstat/realpath 拒绝符号链接/junction、job.json 存在且 id 匹配；目录缺失→cleaned、越界/不匹配→unavailable 且不返回 artifactDir；recentLog 仅目录可用时读 run.log 尾部并脱敏）；`DELETE /logs`（必须 `{confirm:true}`，否则 400 confirmation_required；只清台账终态、保留 active、不删除产物/图片/音频/timeline；`clearedAt` watermark 防止旧内存终态回显）。`HttpError` 可带 `code`，错误响应 `{error:{code,message}}`。
+- `client.js`：`LogsPanel` 内嵌于 `AudioParseView`（位置在解析卡片后、说明卡片前）；`TABS` 仍五项、`DEFAULT_TAB=audio-parse` 不变；标题统计、刷新、状态筛选、分页“加载更多”、行摘要、点击展开详情/run.log 尾部、空态/筛选空态/错误重试/台账损坏提示、二次确认清空（明确不删产物）；有 active 每 2 秒轮询，`useRef` in-flight 防重入/挂起重置、卸载/筛选切换清定时器，刷新期间保留旧列表不闪烁；清空后刷新为空态（active 保留）。新增 `LOG_CSS` 内联样式（无外部依赖，窄屏 flex-wrap/省略/word-break）。
+- 测试：`test/logs.test.mjs` 12 项（并发 50 更新终态、maxEntries 仅裁终态、写失败旧快照保留/重试、损坏保留 `.corrupt-*`/幂等回填、重载终态或 interrupted、稳定游标/过滤/非法参数/active 覆盖/清空 watermark、脱敏与 64KB/200 行尾部、JobManager 台账接线、路由分页/过滤/路径越界/jobId 不匹配/符号链接/cleaned/run.log 脱敏/清空不删产物、UI 源码接线、组件渲染 smoke、0.18.2 有状态交互 smoke（提交成功自动刷新/active 2s 轮询/终态停止/失败不刷新））。现有 `test/config.test.mjs` 的 TABS 断言未改，仅 React hook 断言允许 `useRef`。
+- 0.18.2 R1：`AudioParseView` 增加 `logRefresh` 计数，仅在 `/parse` 提交成功返回后 `setLogRefresh(n+1)`；`LogsPanel` 接收 `refreshKey` 并加入加载 effect 依赖，触发 `load(true)` 重新拉取 `/logs`，新 active 行出现并自然启动已有 2 秒轮询；提交失败/取消不递增不刷新。新增有状态交互 smoke（轻量 hook 运行时，stub fetch 与 setInterval）：初始空闲 0/无 2s 定时器→输入并点击开始解析→自动刷新出现 active 行且仅一个 2s interval→终态刷新后 interval 清理；失败提交不刷新、不建 2s interval。
+- 0.18.1 修复：LogsPanel 中 `statusText` 原在 `items.map` 回调外引用 `item`，导致组件渲染立即 `ReferenceError: item is not defined`、整个 avu 主面板空白；现已改为 `function statusText(item)` 并在行内调用 `statusText(item)`。`test/logs.test.mjs` 新增第 11 项：加载 client 模块、用轻量 hook 运行时实际执行 `AvuPage → AudioParseView → LogsPanel`（样例数据含一条日志行，使 map 回调也执行），断言不抛错且渲染出“解析日志/本地音频解析/样例标题/产物可查看/清空日志”。仅 `node --check`/源码正则无法发现此类作用域错误。
+- 版本 **0.18.2**；`package.json` 的 `test` 脚本补登记 cover/scenePolicy/logs 三个测试文件，`check` 补 `src/taskHistory.js`；全量 **225/225**。未改 profile/真实模型/测试鱼证据/旧报告/许可；未跑真实云端；未开始 P3；未 commit/push/tag。真实 UI/CUA 空错态/分页/清空/重载中断/T3 清理后展示待测试鱼独立验收。

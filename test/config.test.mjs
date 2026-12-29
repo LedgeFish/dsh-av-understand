@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { DEFAULTS, Config, readConfig } from '../src/config.js';
+import { DEFAULTS, Config, readConfig, waitCompatibilityNotice } from '../src/config.js';
 
 test('0.7.1 defaults: adaptive inspect unchanged; S3.4 coarse floor 5, maxSheets 4, integralSeconds 6', () => {
   assert.equal(DEFAULTS.fetchHotComments, false);
+  assert.equal(DEFAULTS.waitMode, 'auto');
+  assert.equal(DEFAULTS.waitMs, 150000);
   assert.equal(DEFAULTS.maxInspectsPerJob, 0);
   assert.equal(DEFAULTS.inspectMode, 'adaptive');
   assert.equal(DEFAULTS.inspectFps, 4);
@@ -115,7 +117,7 @@ test('S4.2: client registers a sidebar entry + main panel and no longer register
   assert.equal(clientSource.includes('plugins.row.config'), false, 'no old config-card slot string remains in client.js');
   assert.equal(clientSource.includes('plugin-page.config'), false);
   // S4.3/S4.4: the five-section page and local audio-parse home must actually be wired (not just constants).
-  assert.match(clientSource, /const \{ useState, useEffect \} = React;/);
+  assert.match(clientSource, /const \{ useState, useEffect(?:, useRef)? \} = React;/);
   assert.match(clientSource, /function AudioParseView\s*\(/);
   assert.match(clientSource, /TABS\.map\(/);
   assert.match(clientSource, /DEFAULT_TAB/);
@@ -157,7 +159,7 @@ test('S4.2: sidebar settings expose every schema config key (including S4.1 audi
   const schemaKeys = Object.keys(Config.dict);
   assert.deepEqual([...keys].sort(), [...schemaKeys].sort(), 'sidebar settings must cover every schema key (no subset-only card)');
   assert.equal(new Set(keys).size, keys.length, 'no duplicate config fields');
-  assert.equal(keys.length, 53);
+  assert.equal(keys.length, 55);
   for (const f of mod.FIELDS) {
     assert.ok(f.label && f.description && f.group, f.key + ' needs label/description/group');
     assert.ok(['boolean', 'number', 'select', 'text'].includes(f.kind), f.key + ' has a supported control kind');
@@ -184,6 +186,12 @@ test('S4.2: sidebar settings expose every schema config key (including S4.1 audi
   assert.match(byKey.inspectFillFloor.description, /通常保持默认/);
   assert.ok(byKey.inspectFps.description.includes('最快采样密度上限'));
   assert.ok(byKey.inspectMode.description.includes('静态画面约每 2 秒一帧'));
+  // 0.16.0: wait mode is the active switch; waitMs is only a fixed-mode cap and no longer truncates auto.
+  assert.equal(byKey.waitMode.kind, 'select');
+  assert.deepEqual(byKey.waitMode.options.map((o) => o.value), ['auto', 'fixed']);
+  assert.equal(byKey.waitMs.max, 840000);
+  assert.match(byKey.waitMs.description, /waitMode=fixed/);
+  assert.match(byKey.waitMode.description, /auto/);
   // S3.4/S3.5 coarse options keep their defaults/ranges (budget raised to 2400000 / 1900 in 0.8.0).
   assert.deepEqual([byKey.coarseFloorSec.min, byKey.coarseFloorSec.max, byKey.coarseFloorSec.step], [0, 30, 1]);
   assert.match(byKey.coarseFloorSec.description, /默认 5/);

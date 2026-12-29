@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JobManager } from '../src/jobs.js';
 import { DEFAULT_OUTPUT_ROOT, DEFAULTS, Config, readConfig } from '../src/config.js';
-import { audioText, transcriptLines } from '../src/present.js';
+import { audioText, transcriptNotice } from '../src/present.js';
 
 const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -51,17 +51,18 @@ test('0.11.0 job layout: <name>_<stamp>/ has video/ + audio/ and root run.log/jo
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test('0.13.0: audio text lists dialogue lines and points at timeline.json (no transcript.txt/word text)', () => {
+test('0.16.0: audio text points at clean transcript.json (no timed lines, no transcript.txt/word text)', () => {
   const t = { status: 'ok', engine: 'sensevoice', model: 'sensevoice-small-int8', language: 'zh', durationSec: 5, sentenceCount: 1, sentences: [{ index: 1, start: 0, end: 1, text: '你好。' }], timings: { totalMs: 12 }, transcriptFile: 'audio/transcript.json' };
-  const lines = transcriptLines(t);
-  assert.match(lines.join('\n'), /音频台词（句级时间，秒；共 1 句）/);
-  assert.equal(lines.join('\n').includes('transcript.json'), false);
   const job = { id: 'avu-x', dir: 'D:/results/demo', status: 'audio_ready', stage: 'done' };
+  const lines = transcriptNotice(job, t);
+  assert.match(lines.join('\n'), /台词：共 1 句，见 D:[\\/]results[\\/]demo[\\/]audio[\\/]transcript\.json/);
+  assert.doesNotMatch(lines.join('\n'), /#1 \||0\.000-1\.000s|你好。/);
   const tl = { status: 'audio_ready', source: { kind: 'local', name: 'a.mp3' }, media: { duration: 5, container: 'mp3', audioCodec: 'mp3' }, transcript: t, deepViews: [] };
   const text = audioText(job, tl).replaceAll('\\', '/');
   assert.ok(text.includes('D:/results/demo/timeline.json'));
-  assert.ok(text.includes('#1 | 0.000-1.000s | 你好。'));
+  assert.ok(text.includes('D:/results/demo/audio/transcript.json'));
+  assert.equal(text.includes('#1 | 0.000-1.000s | 你好。'), false);
   assert.equal(text.includes('transcript.txt'), false, 'no transcript.txt is produced or referenced any more');
-  for (const old of ['D:/results/demo/transcript.json', 'D:/results/demo/transcript.txt']) assert.equal(text.includes(old), false);
+  assert.equal(text.includes('D:/results/demo/transcript.txt'), false);
   assert.equal(text.includes('词级'), false);
 });

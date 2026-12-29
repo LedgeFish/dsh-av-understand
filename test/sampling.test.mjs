@@ -204,3 +204,37 @@ test('cover pickers: Douyin origin_cover first, Bilibili protocol-relative pic',
   assert.deepEqual(pickBilibiliCover({ pic: 'https://i1.hdslb.com/x.jpg' }), ['https://i1.hdslb.com/x.jpg']);
   assert.deepEqual(pickBilibiliCover({}), []);
 });
+
+test('0.17.0: embedded cover reserves one cell; capacity/conflict/minSheetsNeeded follow the frozen c=1/c=0 formulas', () => {
+  const plain = coarseSamplingForDuration(100, { maxSheets: 1 });
+  assert.equal(plain.coverReserved, 0);
+  assert.equal(plain.cellCapacity, 15);
+  assert.equal(plain.capacity, 15);
+  assert.equal(plain.capacityConflict, false);
+  assert.equal(plain.minSheetsNeeded, 1, '30s-3min tier minFrames 15 needs one sheet without cover');
+
+  const cover = coarseSamplingForDuration(100, { maxSheets: 1 }, { cover: 1 });
+  assert.equal(cover.tier, '30s-3min');
+  assert.equal(cover.coverReserved, 1);
+  assert.equal(cover.cellCapacity, 15);
+  assert.equal(cover.capacity, 14, 'usable video sampling capacity = maxSheets*15 - c');
+  assert.equal(cover.capacityConflict, true, '14 < minFrames 15');
+  assert.equal(cover.minSheetsNeeded, 2, 'ceil((15+1)/15)=2');
+  assert.equal(coarseSamplingForDuration(100, { maxSheets: 2 }, { cover: 1 }).minSheetsNeeded, 2, 'minSheetsNeeded is independent of maxSheets: ceil((15+1)/15)=2');
+  assert.equal(coarseSamplingForDuration(100, { maxSheets: 2 }, { cover: 1 }).capacityConflict, false);
+
+  const shortCover = coarseSamplingForDuration(20, { maxSheets: 1 }, { cover: 1 });
+  assert.equal(shortCover.capacity, 14);
+  assert.equal(shortCover.capacityConflict, false);
+  assert.equal(shortCover.minSheetsNeeded, 1);
+  assert.equal(shortCover.maxFrames, Math.min(shortCover.tierMaxFrames, 14));
+
+  const defaultCover = coarseSamplingForDuration(2000, {}, { cover: 1 });
+  assert.equal(defaultCover.capacity, 59);
+  assert.equal(defaultCover.maxFrames, 59);
+  assert.equal(defaultCover.capacityConflict, false);
+  for (const d of [14, 15, 29, 30, 60]) {
+    assert.equal(coarseSamplingForDuration(d, {}, { cover: 1 }).capacity, 59);
+    assert.equal(coarseSamplingForDuration(d, {}, { cover: 0 }).capacity, 60);
+  }
+});

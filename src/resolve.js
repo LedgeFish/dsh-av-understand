@@ -291,11 +291,16 @@ async function downloadCover(urls, destDir, { headers, timeoutMs = 20000, maxByt
   throw err;
 }
 
-async function downloadOne(url, dest, { headers, maxBytes = 2 * 1024 * 1024 * 1024, timeoutMs = 10 * 60 * 1000 } = {}) {
+async function downloadOne(url, dest, { headers, maxBytes = 2 * 1024 * 1024 * 1024, timeoutMs = 10 * 60 * 1000, signal } = {}) {
   const part = `${dest}.part`;
   let res;
-  try { res = await fetch(url, { headers, redirect: 'follow', signal: AbortSignal.timeout(timeoutMs) }); }
-  catch (e) { const err = new Error(`下载请求失败：${e?.message ?? e}`); err.code = 'download_failed'; err.retryable = true; throw err; }
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const fetchSignal = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
+  try { res = await fetch(url, { headers, redirect: 'follow', signal: fetchSignal }); }
+  catch (e) {
+    if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : Object.assign(new Error('cancelled'), { code: 'job/cancelled' });
+    const err = new Error(`下载请求失败：${e?.message ?? e}`); err.code = 'download_failed'; err.retryable = true; throw err;
+  }
   if (!res.ok) {
     const err = new Error(`下载返回 HTTP ${res.status}`);
     err.code = [403, 404, 410].includes(res.status) ? 'expired' : 'download_failed';
@@ -326,6 +331,7 @@ async function downloadOne(url, dest, { headers, maxBytes = 2 * 1024 * 1024 * 10
     await pipeline(Readable.fromWeb(res.body), counter, createWriteStream(part));
   } catch (e) {
     await rm(part, { force: true }).catch(() => {});
+    if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : Object.assign(new Error('cancelled'), { code: 'job/cancelled' });
     const err = new Error(`下载中断：${e?.message ?? e}`); err.code = 'download_failed'; err.retryable = true; throw err;
   }
   await rename(part, dest);
@@ -336,9 +342,11 @@ async function downloadWithFallback(urls, dest, opts, { log } = {}) {
   let lastErr = null;
   for (let i = 0; i < urls.length; i += 1) {
     try {
+      if (opts?.signal?.aborted) throw opts.signal.reason instanceof Error ? opts.signal.reason : Object.assign(new Error('cancelled'), { code: 'job/cancelled' });
       if (i > 0) log?.(`download: retrying with fallback URL #${i + 1}`);
       return await downloadOne(urls[i], dest, opts);
     } catch (e) {
+      if (opts?.signal?.aborted) throw e;
       lastErr = e;
       log?.(`download: attempt #${i + 1} failed (${e.code || 'error'}): ${String(e.message).slice(0, 160)}`);
     }
@@ -349,14 +357,16 @@ async function downloadWithFallback(urls, dest, opts, { log } = {}) {
   throw err;
 }
 
-async function concatSegments(parts, dest, { config = {}, log } = {}) {
+async function concatSegments(parts, dest, { config = {}, log, signal } = {}) {
   const listFile = `${dest}.concat.txt`;
   const lines = parts.map((p) => `file '${p.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`);
   await writeFile(listFile, `${lines.join('\n')}\n`, 'utf8');
   const exe = config.ffmpegPath || process.env.FFMPEG_PATH || 'ffmpeg';
   try {
-    await execFileAsync(exe, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', listFile, '-c', 'copy', dest], { timeout: 180000, windowsHide: true });
+    if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : Object.assign(new Error('cancelled'), { code: 'job/cancelled' });
+    await execFileAsync(exe, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', listFile, '-c', 'copy', dest], { timeout: 180000, windowsHide: true, ...(signal ? { signal } : {}) });
   } catch (e) {
+    if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : Object.assign(new Error('cancelled'), { code: 'job/cancelled' });
     const err = new Error(`B站分段流合并失败：${e?.stderr || e?.message || e}`); err.code = 'decode_failed'; throw err;
   } finally {
     await rm(listFile, { force: true }).catch(() => {});
@@ -366,16 +376,18 @@ async function concatSegments(parts, dest, { config = {}, log } = {}) {
 // ---------- Orchestration ----------
 
 /** Resolve + download + validate a URL job in place. Sets job.input to the local file on success. */
-export async function resolveJobSource(job, { config = {}, manager } = {}) {
+export async function resolveJobSource(job, { config = {}, manager, signal } = {}) {
   const platform = detectPlatform(job.inputUrl);
   const log = (m) => manager.log(job, m);
   try {
+    signal?.throwIfAborted?.();
     await manager.setStage(job, 'resolving');
     let resolved;
     if (platform === 'douyin') resolved = await resolveDouyin(job, { config, manager });
     else if (platform === 'bilibili') resolved = await resolveBilibili(job, { config, manager });
     else fail('unsupported_link', `不支持的链接：${job.inputUrl}。目前仅支持抖音（douyin.com / v.douyin.com）和 B 站（bilibili.com / b23.tv）视频链接。`);
     await manager.log(job, `resolved: kind=${resolved.kind} id=${resolved.id} title=${JSON.stringify(resolved.title || '').slice(0, 120)} author=${JSON.stringify(resolved.author || '').slice(0, 80)} mediaUrls=${resolved.mediaUrls.length}`);
+    signal?.throwIfAborted?.();
 
     const sourceDir = join(job.dir, 'source');
     await mkdir(sourceDir, { recursive: true });
@@ -383,7 +395,7 @@ export async function resolveJobSource(job, { config = {}, manager } = {}) {
     const ext = resolved.ext || 'mp4';
     const localName = `${resolved.kind}_${resolved.id}.${ext}`;
     const dest = join(sourceDir, localName);
-    const dlOpts = { headers: platformHeaders(resolved.kind), maxBytes: Number(config.maxDownloadBytes) || 2 * 1024 * 1024 * 1024, timeoutMs: Number(config.downloadTimeoutMs) || 10 * 60 * 1000 };
+    const dlOpts = { headers: platformHeaders(resolved.kind), maxBytes: Number(config.maxDownloadBytes) || 2 * 1024 * 1024 * 1024, timeoutMs: Number(config.downloadTimeoutMs) || 10 * 60 * 1000, ...(signal ? { signal } : {}) };
     let dl;
     if (resolved.segments > 1) {
       const partsDir = join(sourceDir, 'parts');
@@ -392,17 +404,19 @@ export async function resolveJobSource(job, { config = {}, manager } = {}) {
       let total = 0;
       for (let i = 0; i < resolved.mediaUrls.length; i += 1) {
         const partDest = join(partsDir, `part-${String(i + 1).padStart(3, '0')}.${ext}`);
+        if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : Object.assign(new Error('cancelled'), { code: 'job/cancelled' });
         const r = await downloadOne(resolved.mediaUrls[i], partDest, dlOpts);
         total += r.bytes; parts.push(partDest);
         await log(`download: segment ${i + 1}/${resolved.mediaUrls.length} ok (${r.bytes} bytes)`);
       }
-      await concatSegments(parts, dest, { config, log });
+      await concatSegments(parts, dest, { config, log, signal });
       await rm(partsDir, { recursive: true, force: true }).catch(() => {});
       dl = { bytes: total, segments: parts.length };
     } else {
       dl = await downloadWithFallback(resolved.mediaUrls, dest, dlOpts, { log });
     }
     await log(`download ok: ${localName} (${dl.bytes} bytes)`);
+    signal?.throwIfAborted?.();
 
     await manager.setStage(job, 'validating');
     let probe;
@@ -418,6 +432,7 @@ export async function resolveJobSource(job, { config = {}, manager } = {}) {
     await log(`validate ok: ${probe.width}x${probe.height} ${Number(probe.duration).toFixed(2)}s`);
 
     let cover = null;
+    signal?.throwIfAborted?.();
     if (Array.isArray(resolved.coverUrls) && resolved.coverUrls.length) {
       try {
         cover = await downloadCover(resolved.coverUrls, sourceDir, { headers: platformHeaders(resolved.kind) });
@@ -457,6 +472,7 @@ export async function resolveJobSource(job, { config = {}, manager } = {}) {
     await manager.persist(job);
     return job.sourceInfo;
   } catch (e) {
+    if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : Object.assign(new Error('cancelled'), { code: 'job/cancelled' });
     if (!(e instanceof SourceError)) {
       const wrapped = new SourceError(e.code || 'download_failed', String(e?.message ?? e));
       wrapped.stack = e.stack;
